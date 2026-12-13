@@ -1,0 +1,129 @@
+.client-picker,
+.receiver {
+  margin: 16px 0;
+}
+.client-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.client-search svg {
+  position: absolute;
+  left: 12px;
+  color: var(--muted);
+}
+.client-search input {
+  padding-left: 38px;
+  margin: 0;
+}
+.client-grid,
+.client-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 12px 0;
+}
+.client-grid button {
+  border: 1px solid var(--line);
+  justify-content: flex-start;
+  min-width: 0;
+  text-align: left;
+  padding: 10px 8px;
+}
+.client-grid button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--gentle);
+  color: var(--strong);
+}
+.client-grid button > span:last-child {
+  min-width: 0;
+}
+.client-grid :is(strong, small),
+.client-list strong {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.client-grid strong {
+  font-size: 13px;
+}
+.client-grid .avatar {
+  width: 27px;
+  height: 27px;
+}
+.client-list > div {
+  border-bottom: 1px solid var(--line);
+  padding: 8px;
+}
+.client-list svg {
+  color: var(--accent);
+  vertical-align: middle;
+  margin-right: 4px;
+}
+.client-note {
+  display: block;
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.confirm-client {
+  padding: 12px 16px;
+  background: var(--gentle);
+  border-radius: 16px;
+}
+.session-list {
+  max-height: 230px;
+  overflow: auto;
+}
+.session-list button {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.session-list small {
+  display: block;
+}
+.session-list button:disabled {
+  opacity: 1;
+  user-select: text;
+  cursor: text;
+}
+.receiver .codex-binding > button {
+  margin: 8px 0;
+}
+.receiver .codex-binding code {
+  padding: 10px;
+  background: var(--bg);
+  border-radius: 10px;
+  white-space: pre-wrap;
+}
+@media (min-width: 1060px) {
+  .client-list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.codex-binding .row.wake-switch {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  cursor: pointer;
+  color: var(--fg);
+}
+.codex-binding .row.wake-switch input {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+.client-search input {
+  width: 100%;
+  min-width: 0;
+}
+.client-picker .client-search {
+  flex: 1;
+  min-width: 160px;
+}

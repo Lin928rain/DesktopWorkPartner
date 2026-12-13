@@ -11,6 +11,8 @@ $files = [ordered]@{
   'workpartner.exe' = 'src-tauri/target/release/workpartner.exe'
   'dwp.exe' = 'src-tauri/target/release/dwp.exe'
   'README.md' = 'README.md'
+  'CLIENTS.md' = 'docs/CLIENTS.md'
+  'agent-hud-LICENSE.txt' = 'third_party/agent-hud-LICENSE.txt'
   'skills/workpartner/SKILL.md' = 'skills/workpartner/SKILL.md'
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $dest 'skills/workpartner') | Out-Null

@@ -77,13 +77,16 @@ type System = {
   version: string;
   short: boolean;
 };
-const templates = [
-  ["codex", "Codex"],
-  ["claude", "Claude Code"],
-  ["agy", "Antigravity"],
-] as const;
+import {
+  useClients,
+  ClientPicker,
+  ClientGuide,
+  Receiver,
+  clientOf,
+} from "./Clients";
 export function Desktop({ s, err }: { s: Snapshot; err: string }) {
   const updates = useUpdates();
+  const clients = useClients();
   const [page, route] = useState("home"),
     [target, edit] = useState<Target>(),
     [selection, select] = useState(s.agents[0]?.id || ""),
@@ -376,6 +379,7 @@ export function Desktop({ s, err }: { s: Snapshot; err: string }) {
               </button>
             </div>
             <AgentForm
+              clients={clients}
               s={s}
               a={s.agents.find((a) => a.id === selection)}
               key={selection + "-" + s.agents.some((a) => a.id === selection)}
@@ -403,7 +407,7 @@ export function Desktop({ s, err }: { s: Snapshot; err: string }) {
               <Download />
               另存 SKILL.md
             </button>
-            <Install s={s} add={newMember} />
+            <ClientGuide s={s} all={clients} add={newMember} />
             <h3>在 PowerShell 中体验收发</h3>
             <pre>
               {command +
@@ -414,7 +418,7 @@ export function Desktop({ s, err }: { s: Snapshot; err: string }) {
             <p>
               请先添加 ID 为 codex 的成员。第一条命令以 Codex
               的名义向本机用户发信。从刘海回复后，用第二条命令查收。成员 ID
-              用于路由，当前不做身份鉴权。空闲会话不会自动启动。
+              用于路由，当前不做身份鉴权。未配置投递的会话需主动查收。
             </p>
             <h3>检测到的命令</h3>
             <p>
@@ -522,46 +526,8 @@ function Shortcut({
     </>
   );
 }
-function Install({ s, add: openForm }: { s: Snapshot; add: () => void }) {
-  const [notice, say] = useState("");
-  async function add(agent: string) {
-    try {
-      say(
-        "已安装到 " +
-          (await call<string>("install", { agent })) +
-          "。在原厂应用中新建会话后试用。",
-      );
-    } catch (e) {
-      say(String(e));
-    }
-  }
-  return (
-    <>
-      <h3>安装到当前用户的技能目录</h3>
-      <div className="row wrap">
-        {templates.map(([agent, name]) => (
-          <button
-            disabled={!s.agents.some((a) => a.id === agent)}
-            className="soft"
-            key={agent}
-            onClick={() => add(agent)}
-          >
-            安装或升级 {name}
-          </button>
-        ))}
-        <button onClick={openForm}>
-          <Plus />
-          添加成员
-        </button>
-      </div>
-      <p className="help">
-        {notice ||
-          "添加对应成员后可安装。仅升级原路径下未改动的 WorkPartner Skill，自定义内容会保留。"}
-      </p>
-    </>
-  );
-}
 function AgentForm({
+  clients,
   s,
   a,
   select,
@@ -571,17 +537,22 @@ function AgentForm({
   a?: Agent;
   select: (id: string) => void;
   system?: System;
+  clients: ReturnType<typeof useClients>;
 }) {
   const [note, set] = useState(""),
     [key, id] = useState(a?.id || ""),
     [name, rename] = useState(a?.name || "");
+  const [client, pickClient] = useState("");
   const far = remote(key);
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     try {
       if (!a && s.agents.some((x) => x.id === key))
         throw Error("该成员 ID 已存在，请从左侧选择。");
-      await call("agent", Object.fromEntries(new FormData(e.currentTarget)));
+      await call("agent", {
+        ...Object.fromEntries(new FormData(e.currentTarget)),
+        ...(a ? {} : { client }),
+      });
       set("已保存");
       refresh();
       select(key);
@@ -610,24 +581,21 @@ function AgentForm({
           {system?.found.includes(key) ? " · 已检测到 CLI" : ""}
         </p>
         {!a && (
-          <div className="row wrap presets">
-            {templates
-              .filter(([id]) => !s.agents.some((x) => x.id === id))
-              .map(([agent, display]) => (
-                <button
-                  type="button"
-                  className={agent === key ? "active" : "soft"}
-                  key={agent}
-                  onClick={() => {
-                    id(agent);
-                    rename(display);
-                  }}
-                >
-                  <Avatar id={agent} />
-                  {display}
-                </button>
-              ))}
-          </div>
+          <ClientPicker
+            all={clients}
+            s={s}
+            selected={client}
+            choose={(c) => {
+              pickClient(c?.id || "");
+              let candidate = c?.member || "",
+                n = 2;
+              while (c && s.agents.some((x) => x.id === candidate)) {
+                candidate = c.member + "-" + n++;
+              }
+              id(candidate);
+              rename(c?.name || "");
+            }}
+          />
         )}
         <label>
           成员 ID
@@ -666,7 +634,10 @@ function AgentForm({
       </form>
       {a && !far && (
         <>
-          <CodexBinding s={s} id={key} key={key} />
+          <Receiver all={clients} s={s} member={key} cli={system?.cli} />
+          {clientOf(s, key, clients) === "codex" && (
+            <CodexBinding s={s} id={key} key={key} />
+          )}
           <h3>桌面互动偏好</h3>
           <div className="switches">
             {features.map((v, i) => (
@@ -710,6 +681,8 @@ function CodexBinding({ s, id }: { s: Snapshot; id: string }) {
     pending: "等待入队",
     sending: "正在投递",
     queued: "已入原生队列，执行状态未知",
+    wake_requested: "已入队并请求唤醒，执行状态未知",
+    wake_failed: "已入队，唤醒失败，请手动打开原会话",
     read: "已读，跳过提醒",
     unknown:
       "未确认入队，请检查 Codex 和成员收件箱。为避免重复，系统不会自动重试。",
@@ -745,6 +718,29 @@ function CodexBinding({ s, id }: { s: Snapshot; id: string }) {
       {current ? (
         <>
           <p>会话 {current.thread}</p>
+          <label className="row wake-switch">
+            <input
+              type="checkbox"
+              disabled={pending}
+              checked={current.wake}
+              onChange={(e) => {
+                const enabled = e.target.checked;
+                void run(async () => {
+                  await call("codex_wake", {
+                    agent: id,
+                    thread: current.thread,
+                    enabled,
+                  });
+                  refresh();
+                });
+              }}
+            />
+            入队后尝试唤醒未加载的会话
+          </label>
+          <small>
+            可能打开 Codex 窗口并消耗额度。隔离环境与自定义 CODEX_HOME
+            不唤醒。解绑后自动关闭。
+          </small>
           <small>
             最近一次投递 ·{" "}
             {current.status ? status[current.status] : "暂无提醒"}

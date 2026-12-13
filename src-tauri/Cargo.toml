@@ -1,6 +1,6 @@
 [package]
 name = "desktop-work-partner"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 default-run = "workpartner"
 
@@ -20,7 +20,10 @@ tauri = { version = "2", features = ["tray-icon","image-png"] }
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+agent-hud-core = { git = "https://github.com/jazzenchen/agent-hud-open", rev = "84151996b911fdcaaf69d42d3858cace6a39d1a2" }
+agent-hud-platform = { git = "https://github.com/jazzenchen/agent-hud-open", rev = "84151996b911fdcaaf69d42d3858cace6a39d1a2" }
+agent-hud-agents = { git = "https://github.com/jazzenchen/agent-hud-open", rev = "84151996b911fdcaaf69d42d3858cace6a39d1a2" }
 uuid = { version = "1", features = ["v4"] }
 dirs = "6"
 rfd = "0.15"

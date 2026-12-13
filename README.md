@@ -40,7 +40,7 @@ v0.1.0 还没有更新入口，首次升级请从托盘退出旧版本，将新�
 
 首次打开时成员列表为空。在「成员与互动」选择模板或手动填写 ID 和名称，点击「保存成员」后才会创建收件箱。工作状态由 Agent 主动上报。升级时，旧版未修改、没有消息、任务记录、互动偏好或对应 Skill 的示例成员会隐藏。可重新添加相同 ID。
 
-「接入指南」可为 [Codex](https://learn.chatgpt.com/docs/build-skills)、[Claude Code](https://code.claude.com/docs/en/skills) 或 [Antigravity](https://antigravity.google/docs/skills/) 单独安装 WorkPartner Skill，对应 ID 分别为 `codex`、`claude` 和 `agy`。也可以自行配置随包的 `skills/workpartner/SKILL.md`。
+「成员与互动」支持搜索 33 个客户端和发行版，17 个可直接安装 Skill，其他可导出专属说明。使用 `dwp clients` 查看支持能力，使用 `dwp sessions deepseek` 按需解析某一客户端的本机会话。原生队列、插件、回合结束回调和主动查收的适用范围见 [客户端接入表](https://github.com/Lin928rain/DesktopWorkPartner/blob/main/docs/CLIENTS.md)。
 
 **简化命令**　先点「启用 dwp 短命令」，再点击对应的「安装或升级」。重启终端和 Agent 客户端后，直接使用 `dwp find` 或 `dwp --as codex inbox`。已有的 Skill 只有在与当前安装路径下的原始模板完全匹配时才会被更新。
 
@@ -54,7 +54,7 @@ v0.1.0 还没有更新入口，首次升级请从托盘退出旧版本，将新�
 
 启用后，新收到的本机及配对设备来信会触发队列提醒。WorkPartner 只提交包含本地命令路径、成员、会话及消息 ID 的查收提示，正文和附件留在收件箱。Codex 查收时可能将消息发给模型并消耗额度，请只向可信设备和会话开放。历史消息、已读消息和沿原消息的回复不会触发新提醒。
 
-依赖 Windows 应用内置引擎的实验接口。已入队表示收到队列回执，执行时机由 Codex 控制，可能需要手动打开原会话。未确认入队时请手动查收，系统不会自动重复投递。解除绑定会取消待发项，已经开始投递的内容不能撤回。
+可在绑定后按需开启「入队后尝试唤醒未加载的会话」。依赖 Windows 应用内置引擎的实验接口。已入队表示收到队列回执，执行时机由 Codex 控制，可能需要手动打开原会话。未确认入队时请手动查收，系统不会自动重复投递。解除绑定会取消待发项，已经开始投递的内容不能撤回。
 
 ```powershell
 .\dwp.exe find
@@ -79,6 +79,10 @@ v0.1.0 还没有更新入口，首次升级请从托盘退出旧版本，将新�
 当前仅支持单个配对设备。链路使用 Noise 预共享密钥加密。配对码包含长期密钥，成员和任务信息会向配对设备同步。仅连接自己信任的电脑。设备信息、消息、配对配置和附件保存在 `%LOCALAPPDATA%\WorkPartner`，可用 `DWP_HOME` 指定其他目录。数据库及附件没有另行加密，输入草稿保存在本机 WebView 配置中。成员 ID 与会话 ID 用于路由，不能作为身份认证或权限隔离。
 
 目前仅支持主动传送附件。远程目录浏览、直接改写远端文件、实际屏幕查看和完整权限控制留待后续开发。眼睛与瞳孔设置仅用于形态预览。
+
+## 第三方组件
+
+客户端检测、解析和部分投递复用 [Agent HUD](https://github.com/jazzenchen/agent-hud-open/tree/84151996b911fdcaaf69d42d3858cace6a39d1a2) 的 Rust 组件，使用 Apache-2.0 许可。压缩包中附带 agent-hud-LICENSE.txt 及 CLIENTS.md。无须向 Agent 注册 MCP。
 
 ## 从源码构建
 

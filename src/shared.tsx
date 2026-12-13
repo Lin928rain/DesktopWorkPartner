@@ -38,7 +38,11 @@ export interface Msg {
   files: { name: string; size: number; hash: string }[];
 }
 export interface Snapshot {
-  codex: Record<string, { thread: string; status: string | null }>;
+  profiles: Record<string, string>;
+  codex: Record<
+    string,
+    { client: string; thread: string; wake: boolean; status: string | null }
+  >;
   name: string;
   device: string;
   agents: Agent[];

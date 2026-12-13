@@ -105,7 +105,11 @@ try {
   await main.getByText("还没有协作成员").waitFor();
   await shot(main, "empty");
   await main.getByText("添加本机成员").click();
-  await main.locator(".presets").getByText("Codex").click();
+  const catalog = cli("clients");
+  assert.equal(catalog.length, 33);
+  assert.equal(catalog.filter((c) => c.skill).length, 17);
+  await main.locator(".presets").getByText("Codex", { exact: true }).click();
+  await shot(main, "add-client");
   assert.deepEqual(cli("find"), []);
   await main.locator("input[name=role]").fill("后端 · 工程排查");
   await main.getByText("保存成员").click();
@@ -250,6 +254,59 @@ try {
       .click();
     await testQueue(env, main, cli);
   }
+  await main.getByText("添加本机成员", { exact: true }).click();
+  await main.getByLabel("搜索客户端").fill("cursor");
+  await main.locator(".presets").getByText("Cursor", { exact: true }).click();
+  await main.locator("input[name=id]").fill("cursor-work");
+  await main.getByText("保存成员").click();
+  await main.locator(".receiver").getByText("导出专属 Skill").click();
+  await main.getByText(/已导出，可在客户端/).waitFor();
+  const { readFileSync } = await import("node:fs");
+  assert.match(
+    readFileSync(join(home, "skills/cursor-work/workpartner/SKILL.md"), "utf8"),
+    /--as cursor-work inbox/,
+  );
+  const receiver = main.locator(".receiver .codex-binding");
+  await receiver.locator("summary").click();
+  await receiver.getByLabel("目标会话 ID").fill("session-choice");
+  await receiver.getByText("绑定并启用").click();
+  await receiver.getByText("解除绑定").waitFor();
+  const message = cli(
+    "--as",
+    "claude",
+    "send",
+    "--to",
+    "cursor-work",
+    "--text",
+    "not_a_command",
+  );
+  await receiver.getByText(/已进入插件或回调队列/).waitFor({ timeout: 8000 });
+  const hook = (id) =>
+    execFileSync(join(bin, "dwp.exe"), ["--completion-hook", "cursor"], {
+      env,
+      encoding: "utf8",
+      windowsHide: true,
+      input: JSON.stringify({
+        conversation_id: id,
+        generation_id: "1",
+        status: "completed",
+        hook_event_name: "stop",
+        workspace_roots: ["/work"],
+      }),
+    });
+  assert.ok(!hook("another").includes(message.id));
+  const answer = hook("session-choice");
+  assert.ok(
+    answer.includes(message.id) && !answer.includes("not_a_command"),
+    answer,
+  );
+  assert.ok(!hook("session-choice").includes(message.id));
+  assert.ok(cli("sessions", "cursor").some((x) => x.id === "session-choice"));
+  await receiver.getByText("解除绑定").click();
+  await receiver.getByText("读取本机会话").waitFor({ state: "attached" });
+  await main.locator("aside button").filter({ hasText: "接入指南" }).click();
+  await main.locator(".client-list>div").nth(32).waitFor();
+  await shot(main, "clients");
   await main.locator("aside button").filter({ hasText: "版本更新" }).click();
   await main.locator(".versions").waitFor();
   const pref = main.locator(".auto-check input");

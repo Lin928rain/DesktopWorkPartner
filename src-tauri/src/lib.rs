@@ -1,3 +1,4 @@
+pub mod clients;
 pub mod link;
 pub mod shortcut;
 pub mod store;
@@ -30,6 +31,10 @@ mod tests {
         assert!(s.bind_codex("a", "malformed").is_err());
         s.bind_codex("a", &id)?;
         assert!(s.bind_codex("b", &id).is_err());
+        assert_eq!(s.snapshot()?["codex"]["a"]["wake"], false);
+        s.codex_wake("a", &id, true)?;
+        assert_eq!(s.snapshot()?["codex"]["a"]["wake"], true);
+        assert!(s.codex_wake("b", &id, true).is_err());
         assert!(s.snapshot()?["codex"]["a"]["status"].is_null());
         let msg = send()?;
         assert!(!s.insert(&msg)?);
@@ -41,6 +46,12 @@ mod tests {
             "cancelled"
         );
         assert_eq!(s.snapshot()?["codex"], serde_json::json!({}));
+        assert!(s.get("wake:a")?.is_none());
+        s.set_client("a", "cursor")?;
+        assert!(s.bind_codex("a", &id).is_err());
+        s.bind_session("a", "cursor", "session-one")?;
+        assert!(s.set_client("a", "opencode").is_err());
+        assert_eq!(s.snapshot()?["codex"]["a"]["thread"], "session-one");
         Ok(())
     }
     #[test]

@@ -97,6 +97,7 @@ impl Store {
   CREATE TABLE IF NOT EXISTS unused_presets(id TEXT PRIMARY KEY);
   CREATE VIEW IF NOT EXISTS active_agents AS SELECT * FROM agents WHERE id NOT IN (SELECT id FROM unused_presets);
   CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, sender TEXT,dest TEXT,body TEXT,state TEXT,seen INTEGER DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS member_clients(member TEXT PRIMARY KEY,client TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS codex_bindings(member TEXT PRIMARY KEY,thread TEXT NOT NULL UNIQUE);
   CREATE TABLE IF NOT EXISTS codex_jobs(message TEXT PRIMARY KEY,member TEXT NOT NULL,thread TEXT NOT NULL,status TEXT NOT NULL);
   CREATE INDEX IF NOT EXISTS jobs_status ON codex_jobs(status);
@@ -372,7 +373,52 @@ impl Store {
         }
         Ok(inserted)
     }
+    pub fn set_client(&self, member: &str, id: &str) -> Result<()> {
+        ensure!(
+            member != "user" && valid(member) && self.known(member)?,
+            "请选择本机成员"
+        );
+        ensure!(id.is_empty() || crate::clients::supported(id), "未知客户端");
+        let tx = self.db.unchecked_transaction()?;
+        ensure!(
+            !tx.prepare("SELECT 1 FROM codex_bindings WHERE member=?")?
+                .exists([member])?,
+            "请先解除原会话绑定"
+        );
+        tx.execute(
+            "INSERT OR REPLACE INTO member_clients VALUES(?,?)",
+            [member, id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+    fn client_profiles(&self) -> Result<Value> {
+        let mut result = json!({});
+        let mut st = self
+            .db
+            .prepare("SELECT member,client FROM member_clients")?;
+        let mut rows = st.query([])?;
+        while let Some(row) = rows.next()? {
+            result[row.get::<_, String>(0)?] = json!(row.get::<_, String>(1)?);
+        }
+        Ok(result)
+    }
+    pub fn codex_wake(&self, member: &str, thread: &str, enabled: bool) -> Result<()> {
+        crate::clients::destination("codex", thread)?;
+        let tx = self.db.unchecked_transaction()?;
+        ensure!(
+            tx.prepare("SELECT 1 FROM codex_bindings WHERE member=? AND thread=?")?
+                .exists([member, thread])?,
+            "会话已变更，请重新选择"
+        );
+        self.put(&format!("wake:{member}"), if enabled { thread } else { "" })?;
+        tx.commit()?;
+        Ok(())
+    }
     pub fn bind_codex(&self, member: &str, thread: &str) -> Result<()> {
+        self.bind_session(member, "codex", thread)
+    }
+    pub fn bind_session(&self, member: &str, client: &str, thread: &str) -> Result<()> {
         ensure!(
             member != "user" && valid(member) && self.known(member)?,
             "请选择本机成员"
@@ -380,19 +426,36 @@ impl Store {
         let tx = self.db.unchecked_transaction()?;
         if thread.is_empty() {
             tx.execute("DELETE FROM codex_bindings WHERE member=?", [member])?;
+            tx.execute("DELETE FROM config WHERE k=?", [format!("wake:{member}")])?;
             tx.execute(
                 "UPDATE codex_jobs SET status='cancelled' WHERE member=? AND status='pending'",
                 [member],
             )?;
         } else {
-            ensure!(
-                Uuid::parse_str(thread)?.to_string() == thread,
-                "无效的会话 ID"
-            );
+            let thread = crate::clients::destination(client, thread)?;
+            if let Some(key) = crate::clients::mailbox(&thread) {
+                let mut aliases = tx.prepare("SELECT thread FROM codex_bindings")?;
+                for alias in aliases.query_map([], |r| r.get::<_, String>(0))? {
+                    ensure!(
+                        crate::clients::mailbox(&alias?).as_ref() != Some(&key),
+                        "该会话的回调通道已绑定其他成员"
+                    );
+                }
+            }
+            if let Some(expected) = tx
+                .query_row(
+                    "SELECT client FROM member_clients WHERE member=?",
+                    [member],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+            {
+                ensure!(expected == client, "客户端已变更，请刷新");
+            }
             ensure!(
                 tx.execute(
                     "INSERT OR IGNORE INTO codex_bindings VALUES(?,?)",
-                    [member, thread]
+                    [member, thread.as_str()]
                 )? == 1,
                 "成员或会话已绑定，请先解除原绑定"
             );
@@ -405,8 +468,12 @@ impl Store {
         let mut st=self.db.prepare("SELECT member,thread,(SELECT status FROM codex_jobs j WHERE j.member=b.member AND j.thread=b.thread AND status!='cancelled' ORDER BY j.rowid DESC LIMIT 1) FROM codex_bindings b")?;
         let mut rows = st.query([])?;
         while let Some(row) = rows.next()? {
-            bindings[row.get::<_, String>(0)?] =
-                json!({"thread":row.get::<_,String>(1)?,"status":row.get::<_,Option<String>>(2)?});
+            let target = row.get::<_, String>(1)?;
+            let (client, thread) = crate::clients::split(&target);
+            let member: String = row.get(0)?;
+            let wake = client == "codex"
+                && self.get(&format!("wake:{member}"))?.as_deref() == Some(thread);
+            bindings[member] = json!({"client":client,"thread":thread,"wake":wake,"status":row.get::<_,Option<String>>(2)?});
         }
         Ok(bindings)
     }
@@ -435,7 +502,7 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<Message>> {
         ensure!(self.known(id)?, "未知收件人");
-        self.query("WHERE dest=? AND (?=0 OR seen=0) AND (json_extract(body,'$.target_session') IS NULL OR json_extract(body,'$.target_session')=?) ORDER BY rowid DESC LIMIT ?",params![id,unread,session,limit.min(100)])
+        self.query("WHERE dest=? AND (?=0 OR seen=0) AND (json_extract(body,'$.target_session') IS NULL OR json_extract(body,'$.target_session')=?) ORDER BY rowid DESC LIMIT ?",params![id,unread,session,limit.min(100) as i64])
     }
     pub fn mark(&self, id: &str, who: &str, session: Option<&str>) -> Result<()> {
         let m = self.message(id)?;
@@ -454,7 +521,7 @@ impl Store {
         let prefs: Value =
             serde_json::from_str(&self.get("prefs")?.unwrap_or_else(|| "{}".into()))?;
         Ok(
-            json!({"codex":self.codex_bindings()?,"agents":self.directory()?,"name":self.name(),"device":self.device()?,"prefs":prefs,
+            json!({"profiles":self.client_profiles()?,"codex":self.codex_bindings()?,"agents":self.directory()?,"name":self.name(),"device":self.device()?,"prefs":prefs,
    "messages":self.query("ORDER BY rowid DESC LIMIT 150",[])?,
    "inbox":self.inbox("user",None,false,30)?,
    "peer":self.get("peer_name")?,"peer_id":self.get("peer_id")?,"last":self.get("peer_last")?.and_then(|s|s.parse::<i64>().ok()),

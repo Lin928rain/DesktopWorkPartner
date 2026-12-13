@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod bridge;
 mod codex;
+use desktop_work_partner::clients;
 mod update;
 use anyhow::{bail, ensure, Context, Result};
 use desktop_work_partner::{link, shortcut, store::*};
@@ -12,15 +14,35 @@ use tauri::{
 };
 const SKILL: &str = include_str!("../../skills/workpartner/SKILL.md");
 fn install(home: &std::path::Path, exe: &std::path::Path, agent: &str) -> Result<PathBuf> {
+    let client = if agent == "agy" { "antigravity" } else { agent };
+    install_for(home, exe, client, agent, false)
+}
+fn install_for(
+    home: &std::path::Path,
+    exe: &std::path::Path,
+    client: &str,
+    agent: &str,
+    export: bool,
+) -> Result<PathBuf> {
     use std::io::Write;
-    let dir = match agent {
-        "codex" => ".agents/skills",
-        "claude" => ".claude/skills",
-        "agy" => ".gemini/config/skills",
-        _ => bail!("未知客户端"),
+    let dest = if export {
+        home.to_owned()
+    } else {
+        let dir = clients::skill(client).context("请使用导出 Skill")?;
+        let places = if std::env::var_os("DWP_HOME").is_some() || cfg!(test) {
+            agent_hud_platform::hud_tools::Places::new(home, &Default::default())
+        } else {
+            agent_hud_platform::hud_tools::Places::current(home)
+        };
+        let base = match client {
+            "claude" => places.claude.join("skills"),
+            "deepseek" => places.deepseek.join("skills"),
+            _ => home.join(dir),
+        };
+        ensure!(base.is_absolute(), "无效的 Skill 目录");
+        base.join("workpartner")
     };
     ensure!(exe.is_file(), "请将 dwp.exe 与 WorkPartner 放在同一目录");
-    let dest = home.join(dir).join("workpartner");
     std::fs::create_dir_all(&dest)?;
     let path = dest.join("SKILL.md");
     let shell = exe.to_string_lossy().replace('\'', "''");
@@ -109,8 +131,37 @@ fn api(app: &AppHandle, s: &Store, action: &str, v: Value) -> Result<Value> {
                 s.put(&key, &encoded)?
             }
         }
+        "set_client" => s.set_client(arg(&v, "agent")?, arg(&v, "client")?)?,
+        "bind_session" => {
+            s.bind_session(arg(&v, "agent")?, arg(&v, "client")?, arg(&v, "thread")?)?
+        }
+        "client_skill" => {
+            let agent = arg(&v, "agent")?;
+            let client = arg(&v, "client")?;
+            ensure!(
+                agent != "user" && s.known(agent)? && clients::supported(client),
+                "未知成员或客户端"
+            );
+            let exe = std::env::current_exe()?.with_file_name("dwp.exe");
+            let export = v["export"] == true;
+            let home = if export {
+                s.root.join("skills").join(agent).join("workpartner")
+            } else {
+                bridge::home()?
+            };
+            data = json!(install_for(&home, &exe, client, agent, export)?)
+        }
+        "codex_wake" => {
+            s.codex_wake(arg(&v, "agent")?, arg(&v, "thread")?, v["enabled"] == true)?
+        }
         "codex_bind" => s.bind_codex(arg(&v, "agent")?, arg(&v, "thread")?)?,
-        "agent" => s.save_agent(arg(&v, "id")?, arg(&v, "name")?, arg(&v, "role")?)?,
+        "agent" => {
+            let id = arg(&v, "id")?;
+            s.save_agent(id, arg(&v, "name")?, arg(&v, "role")?)?;
+            if let Some(client) = v["client"].as_str() {
+                s.set_client(id, client)?
+            }
+        }
         "pref" => s.set_pref(arg(&v, "key")?, v["value"].clone())?,
         "send" => {
             let mut input: Send = serde_json::from_value(v)?;
@@ -157,7 +208,7 @@ fn api(app: &AppHandle, s: &Store, action: &str, v: Value) -> Result<Value> {
             shortcut::configure(&home, &exe, v["enable"].as_bool().context("无效设置")?)?;
         }
         "install" => {
-            let home = dirs::home_dir().context("找不到个人目录")?;
+            let home = bridge::home()?;
             let exe = std::env::current_exe()?.with_file_name("dwp.exe");
             data = json!(install(&home, &exe, arg(&v, "agent")?)?)
         }
@@ -339,6 +390,7 @@ fn main() {
         }))
         .manage(Node(Mutex::new(db)))
         .invoke_handler(tauri::generate_handler![
+            bridge::adapter,
             codex::codex_threads,
             update::check_update,
             update::install_update,
@@ -402,6 +454,29 @@ fn main() {
         })
         .run(context)
         .expect("无法启动 WorkPartner");
+}
+#[test]
+fn client_skills_in_empty_profile() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let exe = std::env::current_exe()?;
+    let mut count = 0;
+    for client in clients::catalog(false)?.as_array().unwrap() {
+        let id = client["id"].as_str().unwrap();
+        let dir = temp.path().join(id);
+        let export = clients::skill(id).is_none();
+        let path = install_for(&dir, &exe, id, "studio-two", export)?;
+        ensure!(path.starts_with(&dir), "unexpected location");
+        ensure!(
+            std::fs::read_to_string(&path)?.contains("dwp --as studio-two inbox"),
+            "wrong member"
+        );
+        std::fs::write(&path, "custom")?;
+        assert!(install_for(&dir, &exe, id, "studio-two", export).is_err());
+        assert_eq!(std::fs::read_to_string(&path)?, "custom");
+        count += 1;
+    }
+    assert_eq!(count, 33);
+    Ok(())
 }
 #[test]
 fn isolated_install_does_not_overwrite() -> Result<()> {

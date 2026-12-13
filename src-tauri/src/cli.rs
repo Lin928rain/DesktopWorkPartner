@@ -15,6 +15,12 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// List supported local client adapters and installation hints.
+    Clients,
+    /// Explicitly inspect the selected client's local sessions.
+    Sessions {
+        client: String,
+    },
     Find {
         query: Option<String>,
         #[arg(long, default_value_t = 12)]
@@ -86,6 +92,18 @@ fn main() -> Result<()> {
             std::process::exit(status.code().unwrap_or(1))
         }
     }
+    let argv = std::env::args().collect::<Vec<_>>();
+    if argv.get(1).is_some_and(|s| s == "--completion-hook") {
+        let root = desktop_work_partner::clients::channel_root();
+        let status = agent_hud_platform::hooks::handle_with_io(
+            &argv,
+            &root,
+            &mut std::io::stdin().lock(),
+            &mut std::io::stdout().lock(),
+        )
+        .unwrap_or(1);
+        std::process::exit(status)
+    }
     let args = Args::parse();
     let s = Store::local()?;
     let actor = args.actor;
@@ -121,6 +139,8 @@ fn main() -> Result<()> {
             Ok(json!({"id":m.id,"to":m.dest,"state":m.state,"topic":m.topic}))
         };
     let result = match args.action {
+        Action::Clients => desktop_work_partner::clients::catalog(true)?,
+        Action::Sessions { client } => desktop_work_partner::clients::sessions(&client)?,
         Action::Find { query, limit } => {
             let q = query.unwrap_or_default().to_lowercase();
             let agents: Vec<_> = s
