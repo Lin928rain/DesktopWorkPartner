@@ -1,0 +1,351 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod update;
+use anyhow::{bail, ensure, Context, Result};
+use desktop_work_partner::{link, store::*};
+use serde_json::{json, Value};
+use std::{path::PathBuf, sync::Mutex};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, WebviewWindow,
+};
+const SKILL: &str = include_str!("../../skills/workpartner/SKILL.md");
+fn install(home: &std::path::Path, exe: &std::path::Path, agent: &str) -> Result<PathBuf> {
+    use std::io::Write;
+    let dir = match agent {
+        "codex" => ".agents/skills",
+        "claude" => ".claude/skills",
+        "agy" => ".gemini/config/skills",
+        _ => bail!("未知客户端"),
+    };
+    ensure!(exe.is_file(), "请将 dwp.exe 与 WorkPartner 放在同一目录");
+    let dest = home.join(dir).join("workpartner");
+    std::fs::create_dir_all(&dest)?;
+    let path = dest.join("SKILL.md");
+    let mut file =
+        std::fs::File::create_new(&path).context("无法创建技能，已存在的同名文件不会被覆盖")?;
+    let shell = exe.to_string_lossy().replace('\'', "''");
+    let recipient = if agent == "claude" { "codex" } else { "claude" };
+    let usage = format!(
+        "本机默认成员为 {agent}。在 Windows PowerShell 中用 & '{shell}' 代替下文的 dwp 命令。"
+    );
+    let local = SKILL
+        .replace("下文以 codex 为例。", &usage)
+        .replace("--as codex", &format!("--as {agent}"))
+        .replace("--to claude", &format!("--to {recipient}"));
+    file.write_all(local.as_bytes())?;
+    Ok(path)
+}
+struct Node(Mutex<Store>);
+fn show(app: &AppHandle, section: &str) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        let _ = w.emit("navigate", section);
+    }
+}
+fn arg<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
+    v[k].as_str().with_context(|| format!("缺少 {k}"))
+}
+fn api(app: &AppHandle, s: &Store, action: &str, v: Value) -> Result<Value> {
+    let mut data = Value::Null;
+    match action {
+        "snapshot" => return s.snapshot(),
+        "agent" => s.save_agent(arg(&v, "id")?, arg(&v, "name")?, arg(&v, "role")?)?,
+        "pref" => s.set_pref(arg(&v, "key")?, v["value"].clone())?,
+        "send" => {
+            let mut input: Send = serde_json::from_value(v)?;
+            input.sender = "user".into();
+            input.session = None;
+            let sent = s.send(input)?;
+            if let Some(parent) = &sent.parent {
+                let _ = s.mark(parent, "user", None);
+            }
+            data = json!(sent)
+        }
+        "read" => s.mark(arg(&v, "id")?, "user", None)?,
+        "link" => data = json!(link::config(s, arg(&v, "mode")?, arg(&v, "value")?)?),
+        "code" => {
+            ensure!(
+                s.get("peer_mode")?.as_deref() == Some("host"),
+                "请先创建连接"
+            );
+            data = json!(format!(
+                "{}#{}",
+                s.get("peer_addr")?.unwrap_or_default(),
+                s.get("peer_secret")?.unwrap_or_default()
+            ))
+        }
+        "system" => {
+            let exe = std::env::current_exe()?.with_file_name("dwp.exe");
+            let paths = std::env::var_os("PATH").unwrap_or_default();
+            let detected: Vec<_> = ["codex", "claude", "agy"]
+                .into_iter()
+                .filter(|id| {
+                    std::env::split_paths(&paths).any(|dir| {
+                        ["exe", "cmd", "ps1"]
+                            .iter()
+                            .any(|ext| dir.join(format!("{id}.{ext}")).is_file())
+                    })
+                })
+                .collect();
+            data = json!({"cli":exe,"root":s.root,"found":detected,"version":env!("CARGO_PKG_VERSION")})
+        }
+        "install" => {
+            let home = dirs::home_dir().context("找不到个人目录")?;
+            let exe = std::env::current_exe()?.with_file_name("dwp.exe");
+            data = json!(install(&home, &exe, arg(&v, "agent")?)?)
+        }
+        "main" => show(app, arg(&v, "section")?),
+        "quit" => app.exit(0),
+        _ => bail!("未知操作"),
+    }
+    Ok(data)
+}
+#[tauri::command]
+fn paste_png(request: tauri::ipc::Request<'_>) -> Result<PathBuf, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("缺少图片数据".into());
+    };
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.len() > MAX_BYTES {
+        return Err("请粘贴 16 MiB 以内的 PNG 截图".into());
+    }
+    let path = root_dir().join("clipboard");
+    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    let file = path.join(format!("截图-{}.png", now()));
+    std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+#[tauri::command]
+fn call(
+    app: AppHandle,
+    node: tauri::State<Node>,
+    action: String,
+    data: Value,
+) -> Result<Value, String> {
+    let s = node.0.lock().map_err(|_| "存储忙".to_string())?;
+    api(&app, &s, &action, data).map_err(|e| format!("{e:#}"))
+}
+#[tauri::command]
+async fn pick(images: bool) -> Vec<PathBuf> {
+    let mut picker = rfd::AsyncFileDialog::new();
+    if images {
+        picker = picker.add_filter("图片", &["png", "jpg", "jpeg", "gif", "webp", "bmp"])
+    }
+    picker
+        .pick_files()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|f| f.path().to_owned())
+        .collect()
+}
+#[tauri::command]
+async fn export_file(id: String, index: usize) -> Result<bool, String> {
+    let (name, bytes) = (|| -> Result<_> {
+        if id == "skill" {
+            return Ok(("SKILL.md".to_string(), SKILL.as_bytes().to_vec()));
+        }
+        let s = Store::local()?;
+        let m = s.message(&id)?;
+        let f = m.files.get(index).context("附件不存在")?;
+        Ok((f.name.clone(), s.read_file(f)?))
+    })()
+    .map_err(|e| e.to_string())?;
+    if let Some(file) = rfd::AsyncFileDialog::new()
+        .set_file_name(name)
+        .save_file()
+        .await
+    {
+        file.write(&bytes).await.map_err(|e| e.to_string())?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+#[tauri::command]
+fn anchor(window: WebviewWindow, edge: String, monitor: usize) -> Result<(), String> {
+    (|| -> Result<()> {
+        ensure!(window.label() == "dock", "仅悬浮窗可停靠");
+        let m = window
+            .available_monitors()?
+            .into_iter()
+            .nth(monitor)
+            .or(window.primary_monitor()?)
+            .context("无显示器")?;
+        let area = m.work_area();
+        let scale = m.scale_factor();
+        let w = ((540. * scale).round() as u32).min(area.size.width);
+        let h = ((590. * scale).round() as u32).min(area.size.height);
+        let dx = area.size.width - w;
+        let dy = area.size.height - h;
+        let (x, y) = match edge.as_str() {
+            "l" => (0, dy / 2),
+            "r" => (dx, dy / 2),
+            _ => (dx / 2, 0),
+        };
+        window.set_position(tauri::PhysicalPosition::new(
+            area.position.x + x as i32,
+            area.position.y + y as i32,
+        ))?;
+        window.set_size(tauri::PhysicalSize::new(w, h))?;
+        Ok(())
+    })()
+    .map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn monitors(window: WebviewWindow) -> Vec<String> {
+    window
+        .available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .enumerate()
+        .map(|(i, m)| {
+            format!(
+                "显示器 {} · {} × {}",
+                i + 1,
+                m.size().width,
+                m.size().height
+            )
+        })
+        .collect()
+}
+#[tauri::command]
+fn focus_editor(window: WebviewWindow, active: bool) {
+    if window.label() == "dock" {
+        let _ = window.set_focusable(active);
+        if active {
+            let _ = window.set_focus();
+        }
+    }
+}
+#[tauri::command]
+fn region(
+    window: WebviewWindow,
+    polygon: Vec<[i32; 2]>,
+    boxes: Vec<[i32; 4]>,
+) -> Result<(), String> {
+    if window.label() != "dock" || polygon.len() < 3 || polygon.len() > 512 || boxes.len() > 30 {
+        return Err("无效轮廓".into());
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::{Foundation::POINT, Graphics::Gdi::*};
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
+        let points: Vec<_> = polygon.into_iter().map(|[x, y]| POINT { x, y }).collect();
+        let mask = CreatePolygonRgn(points.as_ptr(), points.len() as i32, WINDING);
+        if mask.is_null() {
+            return Err("无法创建刘海轮廓".into());
+        }
+        for [x, y, r, b] in boxes {
+            let rect = CreateRectRgn(x, y, r, b);
+            if !rect.is_null() {
+                CombineRgn(mask, mask, rect, RGN_OR);
+                DeleteObject(rect);
+            }
+        }
+        // Windows owns the region after a successful SetWindowRgn.
+        if SetWindowRgn(hwnd, mask, 1) == 0 {
+            DeleteObject(mask);
+            return Err("无法更新刘海轮廓".into());
+        }
+    }
+    if !window.is_visible().unwrap_or(true) {
+        window.show().map_err(|e| e.to_string())?
+    }
+    Ok(())
+}
+fn main() {
+    #[cfg(windows)]
+    update::after_update();
+    let db = Store::local().expect("无法打开 WorkPartner 数据");
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            show(app, "home")
+        }))
+        .manage(Node(Mutex::new(db)))
+        .invoke_handler(tauri::generate_handler![
+            update::check_update,
+            update::install_update,
+            call,
+            pick,
+            paste_png,
+            export_file,
+            anchor,
+            monitors,
+            focus_editor,
+            region
+        ])
+        .setup(|app| {
+            let home = MenuItem::with_id(app, "home", "打开 WorkPartner", true, None::<&str>)?;
+            let look = MenuItem::with_id(app, "appearance", "外观与停靠", true, None::<&str>)?;
+            let actors = MenuItem::with_id(app, "agents", "成员与互动", true, None::<&str>)?;
+            let link = MenuItem::with_id(app, "link", "设备连接", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "exit", "退出 WorkPartner", true, None::<&str>)?;
+            let update = MenuItem::with_id(app, "update", "检查更新", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&home, &look, &actors, &link, &update, &quit])?;
+            TrayIconBuilder::new()
+                .icon(app.default_window_icon().unwrap().clone())
+                .menu(&menu)
+                .tooltip("WorkPartner")
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, e| {
+                    let id = e.id.as_ref();
+                    if id == "exit" {
+                        app.exit(0)
+                    } else {
+                        show(app, id)
+                    }
+                })
+                .on_tray_icon_event(|tray, e| {
+                    if matches!(
+                        e,
+                        TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        }
+                    ) {
+                        show(tray.app_handle(), "appearance")
+                    }
+                })
+                .build(app)?;
+            let dock = app.get_webview_window("dock").unwrap();
+            dock.set_focusable(false)?;
+            if !std::env::args().any(|x| x == "--tray") {
+                app.get_webview_window("main").unwrap().show()?
+            }
+            link::worker();
+            Ok(())
+        })
+        .on_window_event(|win, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = win.hide();
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("无法启动 WorkPartner");
+}
+
+#[test]
+fn isolated_install_does_not_overwrite() -> Result<()> {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let exe = std::env::current_exe()?;
+    for id in ["codex", "claude", "agy"] {
+        let path = install(&root, &exe, id)?;
+        let content = std::fs::read_to_string(path)?;
+        ensure!(
+            content.contains(&format!("--as {id} inbox")),
+            "成员配置错误"
+        );
+        ensure!(
+            !content.contains(&format!("--to {id} ")),
+            "示例不能发给自己"
+        );
+        ensure!(install(&root, &exe, id).is_err(), "不允许覆盖已有 Skill");
+    }
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}

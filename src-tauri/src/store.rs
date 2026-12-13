@@ -1,0 +1,395 @@
+use anyhow::{bail, ensure, Context, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use uuid::Uuid;
+
+pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+pub fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+fn uid() -> String {
+    Uuid::new_v4().simple().to_string()
+}
+pub fn root_dir() -> PathBuf {
+    std::env::var_os("DWP_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            dirs::data_local_dir()
+                .expect("local data")
+                .join("WorkPartner")
+        })
+}
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Agent {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub task: String,
+    pub updated: i64,
+}
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Attachment {
+    pub name: String,
+    pub hash: String,
+    pub size: usize,
+}
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Message {
+    #[serde(default)]
+    pub kind: u8,
+    #[serde(default)]
+    pub peer_id: Option<String>,
+    pub id: String,
+    pub sender: String,
+    pub dest: String,
+    pub text: String,
+    pub time: i64,
+    pub files: Vec<Attachment>,
+    pub source_session: Option<String>,
+    pub target_session: Option<String>,
+    pub parent: Option<String>,
+    pub topic: String,
+    pub state: String,
+    pub seen: bool,
+}
+#[derive(Default, Deserialize, Debug)]
+#[serde(default)]
+pub struct Send {
+    pub kind: u8,
+    pub expected_peer: Option<String>,
+    pub sender: String,
+    pub dest: String,
+    pub text: String,
+    pub session: Option<String>,
+    pub parent: Option<String>,
+    pub paths: Vec<PathBuf>,
+}
+pub struct Store {
+    pub db: Connection,
+    pub root: PathBuf,
+}
+fn valid(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+}
+
+impl Store {
+    pub fn open(root: &Path) -> Result<Self> {
+        fs::create_dir_all(root.join("files"))?;
+        let db = Connection::open(root.join("workpartner.sqlite"))?;
+        db.busy_timeout(std::time::Duration::from_secs(4))?;
+        db.execute_batch("PRAGMA journal_mode=WAL;
+  CREATE TABLE IF NOT EXISTS config(k TEXT PRIMARY KEY,v TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY,name TEXT NOT NULL,role TEXT NOT NULL,task TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, sender TEXT,dest TEXT,body TEXT,state TEXT,seen INTEGER DEFAULT 0);
+  CREATE INDEX IF NOT EXISTS inbox ON messages(dest,seen);
+  CREATE INDEX IF NOT EXISTS queued ON messages(state);")?;
+        db.execute("INSERT OR IGNORE INTO config VALUES('device',?1)", [uid()])?;
+        for (id, name, role) in [
+            ("codex", "Codex", "后端 · 工程排查"),
+            ("claude", "Claude Code", "前端 · 动效设计"),
+            ("agy", "Antigravity", "调研 · 创意构思"),
+        ] {
+            db.execute(
+                "INSERT OR IGNORE INTO agents (id,name,role) VALUES(?,?,?)",
+                params![id, name, role],
+            )?;
+        }
+        Ok(Self {
+            db,
+            root: root.to_owned(),
+        })
+    }
+    pub fn local() -> Result<Self> {
+        Self::open(&root_dir())
+    }
+    pub fn get(&self, k: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row("SELECT v FROM config WHERE k=?", [k], |r| r.get(0))
+            .optional()?)
+    }
+    pub fn put(&self, k: &str, v: &str) -> Result<()> {
+        self.db.execute("INSERT INTO config VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE v!=excluded.v",[k,v])?;
+        Ok(())
+    }
+    pub fn device(&self) -> Result<String> {
+        self.get("device")?.context("缺少设备标识")
+    }
+    pub fn name(&self) -> String {
+        std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .unwrap_or("本机".into())
+    }
+    pub fn agents(&self) -> Result<Vec<Agent>> {
+        let mut st = self
+            .db
+            .prepare("SELECT id,name,role,task,updated FROM agents ORDER BY rowid")?;
+        let rows = st.query_map([], |r| {
+            Ok(Agent {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                role: r.get(2)?,
+                task: r.get(3)?,
+                updated: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn directory(&self) -> Result<Vec<Agent>> {
+        let mut all = self.agents()?;
+        if let Some(s) = self.get("remote_agents")? {
+            let remote: Vec<Agent> = serde_json::from_str(&s)?;
+            all.extend(remote.into_iter().map(|mut a| {
+                a.id = format!("peer/{}", a.id);
+                a
+            }))
+        }
+        Ok(all)
+    }
+    pub fn save_agent(&self, id: &str, name: &str, role: &str) -> Result<()> {
+        ensure!(
+            valid(id) && id != "user",
+            "成员 ID 请用英文、数字、点、下划线或连字符，user 为保留名称"
+        );
+        ensure!(
+            !name.trim().is_empty() && name.len() <= 100 && role.len() < 1024,
+            "请填写有效名称与简介"
+        );
+        self.db.execute("INSERT INTO agents(id,name,role) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,role=excluded.role",params![id,name.trim(),role])?;
+        Ok(())
+    }
+    pub fn task(&self, id: &str, text: &str) -> Result<()> {
+        ensure!(text.len() <= 512, "任务标题太长");
+        ensure!(
+            self.db.execute(
+                "UPDATE agents SET task=?,updated=? WHERE id=?",
+                params![text, now(), id]
+            )? == 1,
+            "未知的本机成员"
+        );
+        Ok(())
+    }
+    pub fn known(&self, id: &str) -> Result<bool> {
+        Ok(id == "user"
+            || self
+                .db
+                .prepare("SELECT 1 FROM agents WHERE id=?")?
+                .exists([id])?)
+    }
+    pub fn object(&self, hash: &str) -> Result<PathBuf> {
+        ensure!(
+            hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+            "附件标识无效"
+        );
+        Ok(self.root.join("files").join(hash))
+    }
+    pub fn store_file(&self, data: &[u8], name: String) -> Result<Attachment> {
+        ensure!(data.len() <= MAX_BYTES, "附件过大");
+        let hash = format!("{:x}", Sha256::digest(data));
+        let path = self.object(&hash)?;
+        if !path.exists() {
+            let tmp = self.root.join("files").join(uid());
+            fs::write(&tmp, data)?;
+            if let Err(e) = fs::rename(&tmp, &path) {
+                let _ = fs::remove_file(tmp);
+                if !path.exists() {
+                    return Err(e.into());
+                }
+            }
+        }
+        Ok(Attachment {
+            name,
+            hash,
+            size: data.len(),
+        })
+    }
+    pub fn read_file(&self, f: &Attachment) -> Result<Vec<u8>> {
+        let bytes = fs::read(self.object(&f.hash)?)?;
+        ensure!(
+            bytes.len() == f.size && format!("{:x}", Sha256::digest(&bytes)) == f.hash,
+            "附件校验失败"
+        );
+        Ok(bytes)
+    }
+    pub fn send(&self, s: Send) -> Result<Message> {
+        ensure!(s.kind <= 4, "提醒类型无效");
+        ensure!(
+            s.session
+                .as_ref()
+                .is_none_or(|x| !x.is_empty() && x.len() <= 256),
+            "会话 ID 长度无效"
+        );
+        ensure!(self.known(&s.sender)?, "找不到本机发件人 {}", s.sender);
+        ensure!(
+            s.text.len() <= 64000 && (!s.text.trim().is_empty() || !s.paths.is_empty()),
+            "消息不能为空，最多 64000 字节"
+        );
+        ensure!(s.paths.len() <= 8, "单次最多 8 份附件");
+        let id = uid();
+        let mut topic = id.clone();
+        let mut target = None;
+        let mut dest = s.dest;
+        let peer_id = self.get("peer_id")?;
+        if let Some(parent) = &s.parent {
+            let original = self.message(parent)?;
+            ensure!(
+                original.peer_id.is_none() || original.peer_id == peer_id,
+                "原设备已解除配对，不能改投新设备"
+            );
+            ensure!(original.dest == s.sender, "只能回复发给本成员的消息");
+            if let Some(bound) = &original.target_session {
+                ensure!(Some(bound) == s.session.as_ref(), "原消息绑定了其他会话")
+            }
+            dest = original.sender;
+            topic = original.topic;
+            target = original.source_session;
+        }
+        let remote = dest.starts_with("peer/");
+        if remote {
+            ensure!(
+                s.expected_peer.is_none() || s.expected_peer == peer_id,
+                "收件设备已变更，请重新选择"
+            );
+            ensure!(self.get("peer_id")?.is_some(), "设备尚未连接");
+            ensure!(
+                dest == "peer/user" || self.directory()?.iter().any(|a| a.id == dest),
+                "对端没有此成员"
+            );
+        } else {
+            ensure!(self.known(&dest)?, "未知收件人 {}", dest)
+        }
+        ensure!(dest != s.sender, "请选择其他收件人");
+        let mut total = 0;
+        let mut files = vec![];
+        for path in s.paths {
+            let meta = path
+                .metadata()
+                .with_context(|| format!("无法读取 {}", path.display()))?;
+            ensure!(
+                meta.is_file() && meta.len() <= MAX_BYTES as u64,
+                "请选择文件，附件合计不超过 16 MiB"
+            );
+            let bytes = fs::read(&path)?;
+            total += bytes.len();
+            ensure!(total <= MAX_BYTES, "附件合计不超过 16 MiB");
+            files.push(
+                self.store_file(
+                    &bytes,
+                    path.file_name()
+                        .context("无文件名")?
+                        .to_string_lossy()
+                        .to_string(),
+                )?,
+            )
+        }
+        let tx = self.db.unchecked_transaction()?;
+        ensure!(!remote || self.get("peer_id")? == peer_id, "收件设备已变更");
+        let m = Message {
+            kind: if !files.is_empty() && s.kind == 0 {
+                2
+            } else {
+                s.kind
+            },
+            peer_id: if remote { peer_id } else { None },
+            id,
+            sender: s.sender,
+            dest,
+            text: s.text,
+            time: now(),
+            files,
+            source_session: s.session,
+            target_session: target,
+            parent: s.parent,
+            topic,
+            state: if remote { "queued" } else { "stored" }.into(),
+            seen: false,
+        };
+        self.insert(&m)?;
+        tx.commit()?;
+        Ok(m)
+    }
+    pub fn insert(&self, m: &Message) -> Result<bool> {
+        Ok(self.db.execute(
+            "INSERT OR IGNORE INTO messages(id,sender,dest,body,state) VALUES(?,?,?,?,?)",
+            params![m.id, m.sender, m.dest, serde_json::to_string(m)?, m.state],
+        )? == 1)
+    }
+    pub fn query(&self, sql: &str, args: impl rusqlite::Params) -> Result<Vec<Message>> {
+        let mut st = self
+            .db
+            .prepare(&format!("SELECT body,state,seen FROM messages {sql}"))?;
+        let mut rows = st.query(args)?;
+        let mut all = vec![];
+        while let Some(r) = rows.next()? {
+            let mut m: Message = serde_json::from_str(r.get_ref(0)?.as_str()?)?;
+            m.state = r.get(1)?;
+            m.seen = r.get(2)?;
+            all.push(m)
+        }
+        Ok(all)
+    }
+    pub fn message(&self, id: &str) -> Result<Message> {
+        self.query("WHERE id=?", [id])?.pop().context("找不到消息")
+    }
+    pub fn inbox(
+        &self,
+        id: &str,
+        session: Option<&str>,
+        unread: bool,
+        limit: usize,
+    ) -> Result<Vec<Message>> {
+        ensure!(self.known(id)?, "未知收件人");
+        self.query("WHERE dest=? AND (?=0 OR seen=0) AND (json_extract(body,'$.target_session') IS NULL OR json_extract(body,'$.target_session')=?) ORDER BY rowid DESC LIMIT ?",params![id,unread,session,limit.min(100)])
+    }
+    pub fn mark(&self, id: &str, who: &str, session: Option<&str>) -> Result<()> {
+        let m = self.message(id)?;
+        ensure!(
+            m.dest == who
+                && m.target_session
+                    .as_deref()
+                    .is_none_or(|s| Some(s) == session),
+            "不属于当前收件箱"
+        );
+        self.db
+            .execute("UPDATE messages SET seen=1 WHERE id=?", [id])?;
+        Ok(())
+    }
+    pub fn snapshot(&self) -> Result<Value> {
+        let prefs: Value =
+            serde_json::from_str(&self.get("prefs")?.unwrap_or_else(|| "{}".into()))?;
+        Ok(
+            json!({"agents":self.directory()?,"name":self.name(),"device":self.device()?,"prefs":prefs,
+   "messages":self.query("ORDER BY rowid DESC LIMIT 150",[])?,
+   "inbox":self.inbox("user",None,false,30)?,
+   "peer":self.get("peer_name")?,"peer_id":self.get("peer_id")?,"last":self.get("peer_last")?.and_then(|s|s.parse::<i64>().ok()),
+   "link":self.get("peer_mode")?,"addr":self.get("peer_addr")?,"error":self.get("peer_error")?,
+   "queued":self.db.query_row("SELECT COUNT(*) FROM messages WHERE state='queued'",[],|r|r.get::<_,i64>(0))?}),
+        )
+    }
+    pub fn set_pref(&self, k: &str, value: Value) -> Result<()> {
+        if !valid(k) {
+            bail!("设置名无效")
+        }
+        let tx = self.db.unchecked_transaction()?;
+        let mut prefs: Value =
+            serde_json::from_str(&self.get("prefs")?.unwrap_or_else(|| "{}".into()))?;
+        prefs[k] = value;
+        self.put("prefs", &prefs.to_string())?;
+        tx.commit()?;
+        Ok(())
+    }
+}

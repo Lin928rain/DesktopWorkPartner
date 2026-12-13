@@ -1,0 +1,33 @@
+{
+  "name": "desktop-work-partner",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
+    "build": "tsc --noEmit && vite build",
+    "tauri": "tauri",
+    "test": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "test:desktop": "node tests/desktop.mjs",
+    "test:codex": "node tests/codex-probe.mjs",
+    "desktop": "tauri dev",
+    "package:win": "powershell.exe -NoProfile -File scripts/package.ps1",
+    "release:signed": "npm run release && npm run package:win && node scripts/sign.mjs",
+    "release": "npm run build && cargo build --manifest-path src-tauri/Cargo.toml --release --bins"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2",
+    "lucide-react": "^0.555.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "playwright-core": "^1.61.0",
+    "prettier": "^3.7.4",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.0"
+  }
+}

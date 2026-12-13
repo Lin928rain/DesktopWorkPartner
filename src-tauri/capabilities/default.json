@@ -1,0 +1,5 @@
+{
+ "identifier":"local",
+ "windows":["main","dock"],
+ "permissions":["core:event:default"]
+}

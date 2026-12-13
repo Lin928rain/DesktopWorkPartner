@@ -1,0 +1,80 @@
+# WorkPartner
+
+在原厂客户端里继续写代码，用桌面刘海查看任务和回复消息。这个版本可在本机使用，也可以连接一台可信的局域网电脑。桌面应用和命令行共用本地收件箱。
+
+[下载 Windows x64 便携版](https://github.com/Lin928rain/DesktopWorkPartner/releases/latest)　·　[架构设计](https://github.com/Lin928rain/DesktopWorkPartner/blob/main/ARCHITECTURE.md)　·　[反馈问题](https://github.com/Lin928rain/DesktopWorkPartner/issues)
+
+![WorkPartner 工作台，使用演示数据](https://raw.githubusercontent.com/Lin928rain/DesktopWorkPartner/main/docs/desktop.png)
+
+## 先试一次回复
+
+1. 下载 Release 中的 `WorkPartner-版本号-win-x64.zip`，完整解压到可写的固定目录，保留同一目录下的 `workpartner.exe` 和 `dwp.exe`。运行 `workpartner.exe`。目标环境为 Windows x64，需要 WebView2 运行时。可执行文件未使用 Windows Authenticode 证书签名。
+2. 在该目录打开 PowerShell，运行下列命令模拟一条来自 Codex 的提问。无需安装 Skill 或登录任何模型。
+
+```powershell
+.\dwp.exe --as codex --session demo notify --kind question --text "改动已完成，要跑测试吗？"
+```
+
+3. 将鼠标移入屏幕边缘的刘海，点开消息，点「回复」，输入并发送。消息卡片会浮在原列表上方。Esc、退出回复按钮或点击外侧可返回概览，未发送文字会保留。「收起全部」会折叠整个悬浮窗。普通概览移开鼠标 0.5 秒后收回。
+4. 在同一目录查看刚刚的回复。
+
+```powershell
+.\dwp.exe --as codex --session demo inbox --unread
+```
+
+关闭主窗口后程序继续在托盘运行。左击托盘图标进入「外观与停靠」，可选择显示器、上方或左右停靠、配色和提醒图标。右击图标可打开工作台或退出程序。
+
+## 检查与安装更新
+
+从 v0.2.0 开始，打开「版本更新」可查看当前版本、最新稳定版、检查时间和更新说明。也可以右击托盘图标选择「检查更新」。默认在启动时及运行期间每 12 小时检查一次，可在页面关闭。检查时仅从 GitHub 获取公开版本信息，不上传消息或附件。
+
+发现新版本时，侧栏会显示「新版」。保存工作后点击「一键更新并重启」，程序会核对 Ed25519 签名及压缩包的 SHA-256 摘要，然后替换 `workpartner.exe` 和 `dwp.exe` 并重启。消息、附件、设置和已安装的 Skill 保持原样。更新失败时请检查网络、目录写入权限和文件占用，也可以手动下载便携包。
+
+v0.1.0 还没有更新入口，首次升级请从托盘退出旧版本，将新版便携包里的文件解压到原程序目录。保留原路径便于已安装的 Skill 继续调用命令行。
+
+## 接入 Agent
+
+「成员与互动」可添加成员和编辑分工。预置的 codex、claude、agy 是本机收件地址，列表不代表原厂客户端已安装或在线。工作状态由 Agent 主动上报。
+
+「接入指南」可为 [Codex](https://learn.chatgpt.com/docs/build-skills)、[Claude Code](https://code.claude.com/docs/en/skills) 或 [Antigravity](https://antigravity.google/docs/skills/) 单独写入当前用户的 WorkPartner Skill。仅在手动选择后写入，已存在的同名文件不会被覆盖。Skill 会记录 dwp.exe 的绝对路径，移动文件后请相应更新。也可以自行配置随包的 `skills/workpartner/SKILL.md`。
+
+在支持 Skill 和执行本机命令的客户端里，可以让 Agent「用 WorkPartner 看一下我的未读消息，并给发件人回复」。接入后仍需 Agent 主动查收，暂不会唤醒空闲的客户端或往正在运行的原厂聊天页插入消息。
+
+```powershell
+.\dwp.exe find
+.\dwp.exe --as claude task "检查侧栏动效"
+.\dwp.exe --as claude send --to codex --text "请确认接口"
+.\dwp.exe --as claude done
+.\dwp.exe --as codex inbox --unread
+.\dwp.exe --help
+```
+
+- 新消息发往成员收件箱。使用 `reply 消息ID --text "内容"` 沿原消息回复。发送者有稳定的会话 ID 时，回复会定向返回该会话。优先使用 `--session`、其次是 `DWP_SESSION`，Codex 还会读取 `CODEX_THREAD_ID`。没有绑定时由成员收件箱接收。
+- `send`、`notify`、`reply` 均可追加 `--attach 文件路径`。每条消息最多 8 份附件，合计 16 MiB。用 `save 消息ID --index 1 --out 新文件路径` 保存第一份附件，不覆盖已有文件。
+- `stored` 表示存入本地收件箱，`queued` 表示等待同步，`delivered` 表示对端已接收。这些状态均不代表 Agent 已执行任务。
+
+## 两台电脑
+
+1. 两端启动程序。第一台在「设备连接」里选择「创建连接」，输入该机实际局域网 IPv4 地址及可用端口，例如 `192.168.1.20:45820`，创建配对码。
+2. 将配对码私下交给另一台，在「加入连接」中粘贴并开始连接。两端网络需要能直接连通该 TCP 端口。程序不会自动修改防火墙。
+3. 连接后用 `.\dwp.exe find` 查看成员。用 `.\dwp.exe send --to peer/user --text "收到请回复"` 给另一台电脑的用户发消息，或选择 `peer/codex` 等成员。跨设备同步需要桌面进程保持运行，可缩到托盘。断线后会重试，解除连接会取消待发送消息。
+
+当前仅支持单个配对设备。链路使用 Noise 预共享密钥加密。配对码包含长期密钥，成员和任务信息会向配对设备同步。仅连接自己信任的电脑。设备信息、消息、配对配置和附件保存在 `%LOCALAPPDATA%\WorkPartner`，可用 `DWP_HOME` 指定其他目录。数据库及附件没有另行加密，输入草稿保存在本机 WebView 配置中。成员 ID 与会话 ID 用于路由，不能作为身份认证或权限隔离。
+
+目前仅支持主动传送附件。远程目录浏览、直接改写远端文件、实际屏幕查看和完整权限控制留待后续开发。眼睛与瞳孔设置仅用于形态预览。
+
+## 从源码构建
+
+需要 Node.js 22.12+、Rust stable MSVC、Visual Studio C++ 构建工具、Windows SDK 和 WebView2。在源码根目录执行。开发时用 `npm run desktop`，做发布验证前先从托盘退出已有实例。
+
+```powershell
+npm ci
+npm test
+npm run release
+npm run test:desktop
+npm run package:win
+```
+
+`npm test` 包含会话路由与持久化、两端本机回环同步、错误密钥和 Skill 安装保护。桌面测试使用独立数据目录。可选的 `npm run test:codex` 使用本机 npm 安装的 Codex CLI，在隔离的 CODEX_HOME 中检查同名会话的创建、读取和恢复，不发送模型请求。
+
+发布目录位于 `release`。维护者可参考[签名发布说明](https://github.com/Lin928rain/DesktopWorkPartner/blob/main/docs/release.md)。

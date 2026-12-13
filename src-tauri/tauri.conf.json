@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "WorkPartner",
+  "version": "0.2.0",
+  "identifier": "app.desktopworkpartner.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {"label":"main","title":"WorkPartner","width":1100,"height":750,"minWidth":830,"minHeight":580,"center":true,"visible":false},
+      {"label":"dock","title":"WorkPartner · 刘海","url":"index.html?dock","width":152,"height":40,"visible":false,"transparent":true,"decorations":false,"alwaysOnTop":true,"resizable":false,"shadow":false,"skipTaskbar":true,"focus":false}
+    ],
+    "security": {
+      "csp":"default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle":{"active":false,"icon":["icons/icon.ico","icons/icon.png"]}
+}
