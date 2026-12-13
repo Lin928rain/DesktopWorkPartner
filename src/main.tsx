@@ -18,6 +18,9 @@ function Root() {
       parseInt(shade.slice(3, 5), 16) * 0.59 +
       parseInt(shade.slice(5), 16) * 0.11;
     el.style.setProperty("--accent", shade);
+    el.style.setProperty("--rim-size", (p?.rimSize ?? 1) + "px");
+    el.style.setProperty("--rim-opacity", (p?.rimOpacity ?? 38) + "%");
+    el.style.setProperty("--rim-color", p?.rimColor || "var(--fg)");
     el.style.setProperty("--on", brightness > 150 ? "#14231d" : "#ffffff");
   }, [p?.skin, p?.accent]);
   if (!s) return err ? <p>{err}</p> : null;

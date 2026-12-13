@@ -632,8 +632,7 @@ header small {
   inset: 0;
   display: grid;
   place-items: center;
-  background: #0a201b3d;
-  backdrop-filter: blur(3px);
+  background: #07131057;
   z-index: 5;
 }
 .dialog {
@@ -646,6 +645,11 @@ header small {
 .float .sheet,
 .compose {
   box-shadow: 0 12px 36px -8px #091f1438;
+}
+.dock .float :is(.sheet, .compose) {
+  box-shadow:
+    0 6px 16px -5px #07191038,
+    0 1px 3px #07191012;
 }
 .dialog .sheet {
   max-height: 43vh;
@@ -737,6 +741,110 @@ header small {
   left: 0;
   top: 50%;
   transform: translate(-50%, -50%) rotate(-90deg) translateY(50%);
+}
+.notch-rim {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  pointer-events: none;
+  opacity: var(--rim-opacity);
+}
+/* Keep the original border box and hit region. The SVG stroke is cropped by
+   the same animated polygon as the native notch. */
+.desktop .sheet,
+.dock .sheet,
+.compose {
+  border-color: transparent;
+}
+.desktop :is(.sheet, .banner, .preview, .preview .active, aside button.active),
+.dock
+  :is(
+    .overview > .row,
+    .overview > .sheet,
+    .overview > .surface,
+    .float > .sheet,
+    .pill
+  ),
+.compose,
+.toast {
+  --rim-ink: color-mix(
+    in srgb,
+    var(--rim-color) var(--rim-opacity),
+    transparent
+  );
+  outline: var(--rim-size) solid var(--rim-ink);
+  outline-offset: calc(-1 * var(--rim-size));
+}
+.desktop main > .sheet,
+.desktop .columns .sheet,
+.desktop .banner,
+.desktop .preview,
+.desktop aside button.active {
+  --rim-ink: color-mix(
+    in srgb,
+    var(--rim-color) calc(var(--rim-opacity) * 0.65),
+    transparent
+  );
+}
+.dock .pill,
+.toast {
+  --rim-ink: color-mix(in srgb, var(--paper) var(--rim-opacity), transparent);
+}
+.desktop button:focus-visible,
+.dock button:focus-visible:not(.notch) {
+  outline: 2px solid var(--strong);
+  outline-offset: -2px;
+}
+.rim-settings {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.rim-settings label {
+  min-width: 0;
+}
+.rim-settings .tint {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.presets {
+  margin: 10px 0 18px;
+}
+.presets button {
+  font-size: 12px;
+  padding: 5px 9px;
+}
+.presets .avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+}
+.presets .avatar svg {
+  width: 14px;
+  height: 14px;
+}
+.rim-settings > div > small {
+  font-size: 13px;
+  margin-bottom: 6px;
+  display: block;
+}
+.tint input {
+  min-width: 34px;
+}
+.tint button {
+  padding-inline: 7px;
+}
+.tint button:disabled {
+  color: var(--strong);
+  opacity: 1;
+}
+@media (max-width: 960px) {
+  .rim-settings {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .notch.edge-r {
   left: 100%;
@@ -873,8 +981,6 @@ header small {
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   transition:
-    filter 0.25s,
-    opacity 0.25s,
     top 0.3s var(--easing),
     left 0.3s var(--easing),
     right 0.3s var(--easing);
@@ -941,9 +1047,22 @@ header small {
 .overview .member > small {
   max-width: 45px;
 }
+.overview > * {
+  position: relative;
+}
+.overview > *::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: transparent;
+  pointer-events: none;
+  transition: background-color 0.2s var(--easing);
+}
+.deep .overview > *::after {
+  background: light-dark(#0616104d, #0006);
+}
 .deep .overview {
-  opacity: 0.55;
-  filter: blur(1.5px);
   pointer-events: none;
 }
 .gone {

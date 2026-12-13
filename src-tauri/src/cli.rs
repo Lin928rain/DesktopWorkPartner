@@ -76,6 +76,16 @@ enum Action {
     Info,
 }
 fn main() -> Result<()> {
+    if let Some(home) = dirs::home_dir() {
+        if let Some(path) =
+            desktop_work_partner::shortcut::forward(&home, &std::env::current_exe()?)?
+        {
+            let status = std::process::Command::new(path)
+                .args(std::env::args_os().skip(1))
+                .status()?;
+            std::process::exit(status.code().unwrap_or(1))
+        }
+    }
     let args = Args::parse();
     let s = Store::local()?;
     let actor = args.actor;

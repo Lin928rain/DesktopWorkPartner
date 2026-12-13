@@ -71,12 +71,23 @@ const pages = [
   ["cli", "接入指南", SquareTerminal],
   ["update", "版本更新", RefreshCw],
 ] as const;
-type System = { cli: string; root: string; found: string[]; version: string };
+type System = {
+  cli: string;
+  root: string;
+  found: string[];
+  version: string;
+  short: boolean;
+};
+const templates = [
+  ["codex", "Codex"],
+  ["claude", "Claude Code"],
+  ["agy", "Antigravity"],
+] as const;
 export function Desktop({ s, err }: { s: Snapshot; err: string }) {
   const updates = useUpdates();
   const [page, route] = useState("home"),
     [target, edit] = useState<Target>(),
-    [selection, select] = useState("codex"),
+    [selection, select] = useState(s.agents[0]?.id || ""),
     [system, sys] = useState<System>(),
     [pick, picker] = useState(false);
   useEffect(() => {
@@ -92,6 +103,14 @@ export function Desktop({ s, err }: { s: Snapshot; err: string }) {
     };
   }, []);
   const unread = s.inbox.filter((m) => !m.seen).length;
+  const canSend = s.agents.length > 0 || !!s.peer;
+  const newMember = () => {
+    select("");
+    route("agents");
+  };
+  const command = system?.short
+    ? "dwp"
+    : "& '" + (system?.cli || "dwp.exe").replaceAll("'", "''") + "'";
   const busy = s.agents.filter((a) => running(a, s));
   function open(t: Target) {
     picker(false);
@@ -240,9 +259,21 @@ export function Desktop({ s, err }: { s: Snapshot; err: string }) {
             <small>WorkPartner　/　{s.name}</small>
             <h1>{pages.find((p) => p[0] === page)?.[1]}</h1>
           </div>
-          <button className="primary" onClick={() => picker(true)}>
-            <Send />
-            发消息
+          <button
+            className="primary"
+            onClick={() => (canSend ? picker(true) : newMember())}
+          >
+            {canSend ? (
+              <>
+                <Send />
+                发消息
+              </>
+            ) : (
+              <>
+                <Plus />
+                添加成员
+              </>
+            )}
           </button>
         </header>
         {page === "home" && (
@@ -282,7 +313,21 @@ export function Desktop({ s, err }: { s: Snapshot; err: string }) {
                     管理 <ChevronRight />
                   </button>
                 </h3>
-                <div className="sheet">{s.agents.slice(0, 6).map(card)}</div>
+                <div className="sheet">
+                  {s.agents.length ? (
+                    s.agents.slice(0, 6).map(card)
+                  ) : (
+                    <div className="empty">
+                      <Bot />
+                      <strong>还没有协作成员</strong>
+                      <small>添加一个 Agent，为它创建收件箱。</small>
+                      <button onClick={newMember}>
+                        <Plus />
+                        添加本机成员
+                      </button>
+                    </div>
+                  )}
+                </div>
                 <button className="manual" onClick={() => route("cli")}>
                   <SquareTerminal />用 Skill 接入原厂 Agent <ArrowUpRight />
                 </button>
@@ -334,7 +379,7 @@ export function Desktop({ s, err }: { s: Snapshot; err: string }) {
             <AgentForm
               s={s}
               a={s.agents.find((a) => a.id === selection)}
-              key={selection}
+              key={selection + "-" + s.agents.some((a) => a.id === selection)}
               select={select}
               system={system}
             />
@@ -347,25 +392,28 @@ export function Desktop({ s, err }: { s: Snapshot; err: string }) {
           <section className="sheet pad guide">
             <h2>从原厂会话联系同伴</h2>
             <p>
-              先将程序放到固定目录，再安装
-              Skill。安装会记录下方命令行路径。也可以手动另存并配置。
+              先在「成员与互动」添加成员，再安装对应的
+              Skill。启用短命令后，Agent 可直接使用
+              dwp，安装目录包含空格或中文也不影响调用。
             </p>
-            <code>{system?.cli}</code>
+            <Shortcut
+              system={system}
+              reload={() => call<System>("system").then(sys)}
+            />
             <button onClick={() => save("skill")} className="soft">
               <Download />
               另存 SKILL.md
             </button>
-            <Install />
+            <Install s={s} add={newMember} />
             <h3>在 PowerShell 中体验收发</h3>
             <pre>
-              {'& "' +
-                system?.cli +
-                '" --as codex notify --text "请复核本次改动"\n& "' +
-                system?.cli +
-                '" --as codex inbox --unread'}
+              {command +
+                ' --as codex notify --text "请复核本次改动"\n' +
+                command +
+                " --as codex inbox --unread"}
             </pre>
             <p>
-              第一条命令以 Codex
+              请先添加 ID 为 codex 的成员。第一条命令以 Codex
               的名义向本机用户发信。从刘海回复后，用第二条命令查收。成员 ID
               用于路由，当前不做身份鉴权。空闲会话不会自动启动。
             </p>
@@ -429,7 +477,53 @@ export function Desktop({ s, err }: { s: Snapshot; err: string }) {
     </div>
   );
 }
-function Install() {
+function Shortcut({
+  system,
+  reload,
+}: {
+  system?: System;
+  reload: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false),
+    [note, notice] = useState("");
+  async function toggle() {
+    setBusy(true);
+    try {
+      await call("shortcut", { enable: !system?.short });
+      await reload();
+      notice("设置已保存。请重启终端和 Agent 客户端后使用。");
+    } catch (e) {
+      notice(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <code>{system?.cli}</code>
+      <div className="row wrap">
+        <button
+          className={system?.short ? "soft" : "primary"}
+          disabled={!system || busy}
+          onClick={toggle}
+        >
+          <SquareTerminal />
+          {system?.short ? "停用 dwp 短命令" : "启用 dwp 短命令"}
+        </button>
+        <small>
+          {system?.short ? "已启用 · dwp find" : "仅修改当前用户的 PATH"}
+        </small>
+      </div>
+      <p className="help">
+        {note ||
+          (system?.short
+            ? "如移动程序，请在新位置重新启用。停用时只移除 PATH 入口。"
+            : "启用后会在用户目录的 .workpartner\\bin 创建命令入口。重启终端和 Agent 客户端后生效。")}
+      </p>
+    </>
+  );
+}
+function Install({ s, add: openForm }: { s: Snapshot; add: () => void }) {
   const [notice, say] = useState("");
   async function add(agent: string) {
     try {
@@ -446,18 +540,24 @@ function Install() {
     <>
       <h3>安装到当前用户的技能目录</h3>
       <div className="row wrap">
-        {[
-          ["codex", "Codex"],
-          ["claude", "Claude Code"],
-          ["agy", "Antigravity"],
-        ].map(([agent, name]) => (
-          <button className="soft" key={agent} onClick={() => add(agent)}>
-            安装到 {name}
+        {templates.map(([agent, name]) => (
+          <button
+            disabled={!s.agents.some((a) => a.id === agent)}
+            className="soft"
+            key={agent}
+            onClick={() => add(agent)}
+          >
+            安装或升级 {name}
           </button>
         ))}
+        <button onClick={openForm}>
+          <Plus />
+          添加成员
+        </button>
       </div>
       <p className="help">
-        {notice || "不覆盖已有的同名 Skill。系统不会自动更改 PATH。"}
+        {notice ||
+          "添加对应成员后可安装。仅升级原路径下未改动的 WorkPartner Skill，自定义内容会保留。"}
       </p>
     </>
   );
@@ -474,11 +574,14 @@ function AgentForm({
   system?: System;
 }) {
   const [note, set] = useState(""),
-    [key, id] = useState(a?.id || "");
+    [key, id] = useState(a?.id || ""),
+    [name, rename] = useState(a?.name || "");
   const far = remote(key);
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     try {
+      if (!a && s.agents.some((x) => x.id === key))
+        throw Error("该成员 ID 已存在，请从左侧选择。");
       await call("agent", Object.fromEntries(new FormData(e.currentTarget)));
       set("已保存");
       refresh();
@@ -507,6 +610,26 @@ function AgentForm({
             : "为独立实例创建专属收件箱。"}
           {system?.found.includes(key) ? " · 已检测到 CLI" : ""}
         </p>
+        {!a && (
+          <div className="row wrap presets">
+            {templates
+              .filter(([id]) => !s.agents.some((x) => x.id === id))
+              .map(([agent, display]) => (
+                <button
+                  type="button"
+                  className={agent === key ? "active" : "soft"}
+                  key={agent}
+                  onClick={() => {
+                    id(agent);
+                    rename(display);
+                  }}
+                >
+                  <Avatar id={agent} />
+                  {display}
+                </button>
+              ))}
+          </div>
+        )}
         <label>
           成员 ID
           <input
@@ -520,7 +643,13 @@ function AgentForm({
         </label>
         <label>
           显示名称
-          <input name="name" required readOnly={far} defaultValue={a?.name} />
+          <input
+            name="name"
+            required
+            readOnly={far}
+            value={name}
+            onChange={(e) => rename(e.target.value)}
+          />
         </label>
         <label>
           角色与特长
@@ -606,12 +735,15 @@ function Eyes({ s, id }: { s: Snapshot; id: string }) {
 function Appearance({ s }: { s: Snapshot }) {
   const [screens, set] = useState<string[]>([]),
     [mode, change] = useState("quiet"),
-    [member, pick] = useState("codex"),
+    [selected, pick] = useState(""),
     [event, type] = useState(0);
   useEffect(() => {
     invoke<string[]>("monitors").then(set).catch(showError);
   }, []);
   const p = s.prefs;
+  const member = s.agents.some((a) => a.id === selected)
+    ? selected
+    : s.agents[0]?.id;
   return (
     <div className="sheet pad">
       <div className="preview">
@@ -686,28 +818,94 @@ function Appearance({ s }: { s: Snapshot }) {
           </select>
         </label>
       </div>
-      <h3>个性化眼睛</h3>
-      <div className="row">
-        <label className="grow">
-          成员
+      <h3>
+        内描边{" "}
+        <button
+          onClick={() => {
+            void setPref("rimSize", 1);
+            void setPref("rimOpacity", 38);
+            void setPref("rimColor", "");
+            void setPref("cutRimColor", "");
+          }}
+        >
+          恢复默认
+        </button>
+      </h3>
+      <div className="rim-settings">
+        <label>
+          粗细
           <select
-            value={member}
-            onChange={(e) => {
-              pick(e.target.value);
-              change("watch");
-            }}
+            value={p.rimSize ?? 1}
+            onChange={(e) => setPref("rimSize", +e.target.value)}
           >
-            {s.agents.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
+            {[0, 1, 1.5, 2, 3].map((n) => (
+              <option key={n} value={n}>
+                {n ? n + " px" : "关闭"}
               </option>
             ))}
           </select>
         </label>
-        <div className="grow" onFocus={() => change("watch")}>
-          <Eyes s={s} id={member} />
-        </div>
+        <label>
+          不透明度
+          <select
+            value={p.rimOpacity ?? 38}
+            onChange={(e) => setPref("rimOpacity", +e.target.value)}
+          >
+            {[20, 38, 55, 75, 100].map((n) => (
+              <option key={n} value={n}>
+                {n}%
+              </option>
+            ))}
+          </select>
+        </label>
+        {(
+          [
+            ["rimColor", "界面描边", "#264a3f"],
+            ["cutRimColor", "刘海描边", "#e0ede8"],
+          ] as const
+        ).map(([key, title, fallback]) => (
+          <div key={key}>
+            <small>{title}</small>
+            <div className="tint">
+              <input
+                aria-label={title}
+                type="color"
+                value={p[key] || fallback}
+                onChange={(e) => setPref(key, e.target.value)}
+              />
+              <button disabled={!p[key]} onClick={() => setPref(key, "")}>
+                {p[key] ? "重置" : "自动"}
+              </button>
+            </div>
+          </div>
+        ))}
       </div>
+      <h3>个性化眼睛</h3>
+      {!member ? (
+        <p className="help">添加成员后，可以分别设置眼形和瞳孔。</p>
+      ) : (
+        <div className="row">
+          <label className="grow">
+            成员
+            <select
+              value={member}
+              onChange={(e) => {
+                pick(e.target.value);
+                change("watch");
+              }}
+            >
+              {s.agents.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="grow" onFocus={() => change("watch")}>
+            <Eyes s={s} id={member} />
+          </div>
+        </div>
+      )}
       <h3>提醒图标</h3>
       <div className="row wrap">
         <select

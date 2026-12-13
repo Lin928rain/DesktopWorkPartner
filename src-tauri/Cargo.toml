@@ -1,6 +1,6 @@
 [package]
 name = "desktop-work-partner"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 default-run = "workpartner"
 
@@ -37,6 +37,7 @@ reqwest = {version="0.13",default-features=false,features=["blocking","native-tl
 zip = {version="4",default-features=false,features=["deflate-flate2"]}
 flate2 = "1"
 tempfile = "3"
+windows-registry = "0.101"
 
 [features]
 default = ["custom-protocol"]

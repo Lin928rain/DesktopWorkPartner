@@ -94,20 +94,47 @@ impl Store {
         db.execute_batch("PRAGMA journal_mode=WAL;
   CREATE TABLE IF NOT EXISTS config(k TEXT PRIMARY KEY,v TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY,name TEXT NOT NULL,role TEXT NOT NULL,task TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS unused_presets(id TEXT PRIMARY KEY);
+  CREATE VIEW IF NOT EXISTS active_agents AS SELECT * FROM agents WHERE id NOT IN (SELECT id FROM unused_presets);
   CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, sender TEXT,dest TEXT,body TEXT,state TEXT,seen INTEGER DEFAULT 0);
   CREATE INDEX IF NOT EXISTS inbox ON messages(dest,seen);
   CREATE INDEX IF NOT EXISTS queued ON messages(state);")?;
         db.execute("INSERT OR IGNORE INTO config VALUES('device',?1)", [uid()])?;
-        for (id, name, role) in [
-            ("codex", "Codex", "后端 · 工程排查"),
-            ("claude", "Claude Code", "前端 · 动效设计"),
-            ("agy", "Antigravity", "调研 · 创意构思"),
-        ] {
-            db.execute(
-                "INSERT OR IGNORE INTO agents (id,name,role) VALUES(?,?,?)",
-                params![id, name, role],
-            )?;
+        // Older versions created these rows on every open. Hide only untouched
+        // examples, preserving their rows and all history for manual reactivation.
+        let tx = db.unchecked_transaction()?;
+        if tx.execute(
+            "INSERT OR IGNORE INTO config VALUES('manual_members','1')",
+            [],
+        )? == 1
+        {
+            for (id, name, role, dir) in [
+                ("codex", "Codex", "后端 · 工程排查", ".agents/skills"),
+                ("claude", "Claude Code", "前端 · 动效设计", ".claude/skills"),
+                (
+                    "agy",
+                    "Antigravity",
+                    "调研 · 创意构思",
+                    ".gemini/config/skills",
+                ),
+            ] {
+                if root == root_dir()
+                    && dirs::home_dir()
+                        .is_some_and(|h| h.join(dir).join("workpartner/SKILL.md").is_file())
+                {
+                    continue;
+                }
+                tx.execute(
+                    "INSERT OR IGNORE INTO unused_presets SELECT id FROM agents
+                     WHERE id=?1 AND name=?2 AND role=?3 AND task='' AND updated=0
+                     AND NOT EXISTS(SELECT 1 FROM messages WHERE sender=?1 OR dest=?1)
+                     AND NOT EXISTS(SELECT 1 FROM config WHERE k='prefs' AND
+                        (json_type(v, '$.eyes-' || ?1) IS NOT NULL OR json_type(v, '$.features-' || ?1) IS NOT NULL))",
+                    params![id,name,role],
+                )?;
+            }
         }
+        tx.commit()?;
         Ok(Self {
             db,
             root: root.to_owned(),
@@ -137,7 +164,7 @@ impl Store {
     pub fn agents(&self) -> Result<Vec<Agent>> {
         let mut st = self
             .db
-            .prepare("SELECT id,name,role,task,updated FROM agents ORDER BY rowid")?;
+            .prepare("SELECT id,name,role,task,updated FROM agents WHERE id IN (SELECT id FROM active_agents) ORDER BY rowid")?;
         let rows = st.query_map([], |r| {
             Ok(Agent {
                 id: r.get(0)?,
@@ -169,14 +196,17 @@ impl Store {
             !name.trim().is_empty() && name.len() <= 100 && role.len() < 1024,
             "请填写有效名称与简介"
         );
-        self.db.execute("INSERT INTO agents(id,name,role) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,role=excluded.role",params![id,name.trim(),role])?;
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute("INSERT INTO agents(id,name,role) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,role=excluded.role",params![id,name.trim(),role])?;
+        tx.execute("DELETE FROM unused_presets WHERE id=?", [id])?;
+        tx.commit()?;
         Ok(())
     }
     pub fn task(&self, id: &str, text: &str) -> Result<()> {
         ensure!(text.len() <= 512, "任务标题太长");
         ensure!(
             self.db.execute(
-                "UPDATE agents SET task=?,updated=? WHERE id=?",
+                "UPDATE agents SET task=?,updated=? WHERE id=? AND id NOT IN (SELECT id FROM unused_presets)",
                 params![text, now(), id]
             )? == 1,
             "未知的本机成员"
@@ -187,7 +217,7 @@ impl Store {
         Ok(id == "user"
             || self
                 .db
-                .prepare("SELECT 1 FROM agents WHERE id=?")?
+                .prepare("SELECT 1 FROM active_agents WHERE id=?")?
                 .exists([id])?)
     }
     pub fn object(&self, hash: &str) -> Result<PathBuf> {
@@ -233,7 +263,11 @@ impl Store {
                 .is_none_or(|x| !x.is_empty() && x.len() <= 256),
             "会话 ID 长度无效"
         );
-        ensure!(self.known(&s.sender)?, "找不到本机发件人 {}", s.sender);
+        ensure!(
+            self.known(&s.sender)?,
+            "找不到本机发件人 {}，请先在「成员与互动」添加或用 dwp register 注册",
+            s.sender
+        );
         ensure!(
             s.text.len() <= 64000 && (!s.text.trim().is_empty() || !s.paths.is_empty()),
             "消息不能为空，最多 64000 字节"

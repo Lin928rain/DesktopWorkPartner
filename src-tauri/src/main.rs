@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod update;
 use anyhow::{bail, ensure, Context, Result};
-use desktop_work_partner::{link, store::*};
+use desktop_work_partner::{link, shortcut, store::*};
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::Mutex};
 use tauri::{
@@ -22,18 +22,44 @@ fn install(home: &std::path::Path, exe: &std::path::Path, agent: &str) -> Result
     let dest = home.join(dir).join("workpartner");
     std::fs::create_dir_all(&dest)?;
     let path = dest.join("SKILL.md");
-    let mut file =
-        std::fs::File::create_new(&path).context("无法创建技能，已存在的同名文件不会被覆盖")?;
     let shell = exe.to_string_lossy().replace('\'', "''");
     let recipient = if agent == "claude" { "codex" } else { "claude" };
+    let fallback = if shortcut::enabled(home, exe) {
+        r#"& "$HOME\.workpartner\bin\dwp.exe""#.to_string()
+    } else {
+        format!("& '{shell}'")
+    };
     let usage = format!(
-        "本机默认成员为 {agent}。在 Windows PowerShell 中用 & '{shell}' 代替下文的 dwp 命令。"
+        "本机成员 ID 为 {agent}。优先直接使用 dwp。若 PowerShell 找不到命令，可用 {fallback} 代替 dwp。未注册时请用户先在「成员与互动」添加 {agent}。"
     );
-    let local = SKILL
-        .replace("下文以 codex 为例。", &usage)
-        .replace("--as codex", &format!("--as {agent}"))
-        .replace("--to claude", &format!("--to {recipient}"));
+    let render = |usage: &str| {
+        SKILL
+            .replace("下文以 codex 为例。", usage)
+            .replace("--as codex", &format!("--as {agent}"))
+            .replace("--to claude", &format!("--to {recipient}"))
+    };
+    let local = render(&usage);
+    let mut file = tempfile::NamedTempFile::new_in(&dest)?;
     file.write_all(local.as_bytes())?;
+    if path.exists() {
+        let original = std::fs::read_to_string(&path)?;
+        let legacy = render(&format!(
+            "本机默认成员为 {agent}。在 Windows PowerShell 中用 & '{shell}' 代替下文的 dwp 命令。"
+        ));
+        let long=render(&format!("本机成员 ID 为 {agent}。优先直接使用 dwp。若 PowerShell 找不到命令，可用 & '{shell}' 代替 dwp。未注册时请用户先在「成员与互动」添加 {agent}。"));
+        let normalize = |s: &str| s.replace("\r\n", "\n");
+        ensure!(
+            normalize(&original) != normalize(&local),
+            "当前 Skill 已是最新版本"
+        );
+        ensure!(
+            normalize(&original) == normalize(&legacy) || normalize(&original) == normalize(&long),
+            "已有其他内容的同名 Skill，已保留原文件"
+        );
+        file.persist(&path)?;
+    } else {
+        file.persist_noclobber(&path)?;
+    }
     Ok(path)
 }
 struct Node(Mutex<Store>);
@@ -90,7 +116,13 @@ fn api(app: &AppHandle, s: &Store, action: &str, v: Value) -> Result<Value> {
                     })
                 })
                 .collect();
-            data = json!({"cli":exe,"root":s.root,"found":detected,"version":env!("CARGO_PKG_VERSION")})
+            let short = dirs::home_dir().is_some_and(|home| shortcut::enabled(&home, &exe));
+            data = json!({"cli":exe,"root":s.root,"found":detected,"version":env!("CARGO_PKG_VERSION"),"short":short})
+        }
+        "shortcut" => {
+            let home = dirs::home_dir().context("找不到个人目录")?;
+            let exe = std::env::current_exe()?.with_file_name("dwp.exe");
+            shortcut::configure(&home, &exe, v["enable"].as_bool().context("无效设置")?)?;
         }
         "install" => {
             let home = dirs::home_dir().context("找不到个人目录")?;
@@ -260,6 +292,15 @@ fn main() {
     #[cfg(windows)]
     update::after_update();
     let db = Store::local().expect("无法打开 WorkPartner 数据");
+    let mut context = tauri::generate_context!();
+    if std::env::var_os("DWP_HOME").is_some() {
+        // Keep isolated data directories (including tests) independent of the normal app.
+        let device = db.device().expect("无法读取设备标识");
+        context
+            .config_mut()
+            .identifier
+            .push_str(&format!(".profile-{device}"));
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             show(app, "home")
@@ -325,7 +366,7 @@ fn main() {
                 let _ = win.hide();
             }
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("无法启动 WorkPartner");
 }
 
@@ -335,7 +376,7 @@ fn isolated_install_does_not_overwrite() -> Result<()> {
     let exe = std::env::current_exe()?;
     for id in ["codex", "claude", "agy"] {
         let path = install(&root, &exe, id)?;
-        let content = std::fs::read_to_string(path)?;
+        let content = std::fs::read_to_string(&path)?;
         ensure!(
             content.contains(&format!("--as {id} inbox")),
             "成员配置错误"
@@ -345,6 +386,16 @@ fn isolated_install_does_not_overwrite() -> Result<()> {
             "示例不能发给自己"
         );
         ensure!(install(&root, &exe, id).is_err(), "不允许覆盖已有 Skill");
+        let shell = exe.to_string_lossy().replace('\'', "''");
+        let old = SKILL.replace("下文以 codex 为例。",&format!("本机默认成员为 {id}。在 Windows PowerShell 中用 & '{shell}' 代替下文的 dwp 命令。"))
+            .replace("--as codex",&format!("--as {id}"))
+            .replace("--to claude",if id=="claude"{"--to codex"}else{"--to claude"});
+        std::fs::write(&path, old)?;
+        install(&root, &exe, id)?;
+        assert_eq!(std::fs::read_to_string(&path)?, content);
+        std::fs::write(&path, "user customized")?;
+        assert!(install(&root, &exe, id).is_err());
+        assert_eq!(std::fs::read_to_string(path)?, "user customized");
     }
     std::fs::remove_dir_all(root)?;
     Ok(())

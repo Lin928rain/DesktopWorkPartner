@@ -9,7 +9,7 @@
 ## 先试一次回复
 
 1. 下载 Release 中的 `WorkPartner-版本号-win-x64.zip`，完整解压到可写的固定目录，保留同一目录下的 `workpartner.exe` 和 `dwp.exe`。运行 `workpartner.exe`。目标环境为 Windows x64，需要 WebView2 运行时。可执行文件未使用 Windows Authenticode 证书签名。
-2. 在该目录打开 PowerShell，运行下列命令模拟一条来自 Codex 的提问。无需安装 Skill 或登录任何模型。
+2. 首次使用时，打开「成员与互动」，点选 Codex 模板并保存。也可以用 `.\dwp.exe register codex --name Codex` 注册。在该目录打开 PowerShell，运行下列命令模拟一条来自 Codex 的提问。无需安装 Skill 或登录任何模型。
 
 ```powershell
 .\dwp.exe --as codex --session demo notify --kind question --text "改动已完成，要跑测试吗？"
@@ -24,6 +24,8 @@
 
 关闭主窗口后程序继续在托盘运行。左击托盘图标进入「外观与停靠」，可选择显示器、上方或左右停靠、配色和提醒图标。右击图标可打开工作台或退出程序。
 
+「外观与停靠 → 内描边」可调整粗细、不透明度、界面描边色和刘海描边色。选择「关闭」可隐藏描边。展开消息或编辑回复时，后方卡片会单独变暗，保留原来的形状和位置。
+
 ## 检查与安装更新
 
 从 v0.2.0 开始，打开「版本更新」可查看当前版本、最新稳定版、检查时间和更新说明。也可以右击托盘图标选择「检查更新」。默认在启动时及运行期间每 12 小时检查一次，可在页面关闭。检查时仅从 GitHub 获取公开版本信息，不上传消息或附件。
@@ -34,14 +36,19 @@ v0.1.0 还没有更新入口，首次升级请从托盘退出旧版本，将新�
 
 ## 接入 Agent
 
-「成员与互动」可添加成员和编辑分工。预置的 codex、claude、agy 是本机收件地址，列表不代表原厂客户端已安装或在线。工作状态由 Agent 主动上报。
+首次打开时成员列表为空。在「成员与互动」选择模板或手动填写 ID 和名称，点击「保存成员」后才会创建收件箱。工作状态由 Agent 主动上报。升级时，旧版未修改、没有消息、任务记录、互动偏好或对应 Skill 的示例成员会隐藏。可重新添加相同 ID。
 
-「接入指南」可为 [Codex](https://learn.chatgpt.com/docs/build-skills)、[Claude Code](https://code.claude.com/docs/en/skills) 或 [Antigravity](https://antigravity.google/docs/skills/) 单独写入当前用户的 WorkPartner Skill。仅在手动选择后写入，已存在的同名文件不会被覆盖。Skill 会记录 dwp.exe 的绝对路径，移动文件后请相应更新。也可以自行配置随包的 `skills/workpartner/SKILL.md`。
+「接入指南」可为 [Codex](https://learn.chatgpt.com/docs/build-skills)、[Claude Code](https://code.claude.com/docs/en/skills) 或 [Antigravity](https://antigravity.google/docs/skills/) 单独安装 WorkPartner Skill，对应 ID 分别为 `codex`、`claude` 和 `agy`。也可以自行配置随包的 `skills/workpartner/SKILL.md`。
+
+**简化命令**　先点「启用 dwp 短命令」，再点击对应的「安装或升级」。重启终端和 Agent 客户端后，直接使用 `dwp find` 或 `dwp --as codex inbox`。已有的 Skill 只有在与当前安装路径下的原始模板完全匹配时才会被更新。
+
+启用时在 `%USERPROFILE%\.workpartner\bin` 创建入口，将该目录加入当前用户 PATH。入口通过参数转发调用便携版里的 dwp.exe。原地升级无需重新配置，移动文件夹后请在新位置重新启用。停用会移除该 PATH 入口，保留本地文件。未启用时仍可使用完整路径。
 
 在支持 Skill 和执行本机命令的客户端里，可以让 Agent「用 WorkPartner 看一下我的未读消息，并给发件人回复」。接入后仍需 Agent 主动查收，暂不会唤醒空闲的客户端或往正在运行的原厂聊天页插入消息。
 
 ```powershell
 .\dwp.exe find
+.\dwp.exe register claude --name "Claude Code"
 .\dwp.exe --as claude task "检查侧栏动效"
 .\dwp.exe --as claude send --to codex --text "请确认接口"
 .\dwp.exe --as claude done

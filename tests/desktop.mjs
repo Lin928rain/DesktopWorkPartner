@@ -27,21 +27,30 @@ const cli = (...args) =>
       windowsHide: true,
     }),
   );
-const id = cli(
-  "--as",
-  "codex",
-  "--session",
-  "demo-a",
-  "notify",
-  "--text",
-  "上传测试通过，可以合并补丁吗？",
-  "--attach",
-  "icon.svg",
-).id;
-cli("--as", "claude", "task", "复查侧栏动画与草稿恢复");
-cli("--as", "codex", "task", "检查跨设备消息投递");
-cli("--as", "claude", "notify", "--text", "回复层已经调整，想先看哪一版？");
-cli("--as", "agy", "notify", "--text", "我整理了三组新的交互参考。");
+assert.deepEqual(cli("find"), []);
+function seed() {
+  for (const [id, name, role] of [
+    ["claude", "Claude Code", "前端 · 动效设计"],
+    ["agy", "Antigravity", "调研 · 创意构思"],
+  ])
+    cli("register", id, "--name", name, "--role", role);
+  const id = cli(
+    "--as",
+    "codex",
+    "--session",
+    "demo-a",
+    "notify",
+    "--text",
+    "上传测试通过，可以合并补丁吗？",
+    "--attach",
+    "icon.svg",
+  ).id;
+  cli("--as", "claude", "task", "复查侧栏动画与草稿恢复");
+  cli("--as", "codex", "task", "检查跨设备消息投递");
+  cli("--as", "claude", "notify", "--text", "回复层已经调整，想先看哪一版？");
+  cli("--as", "agy", "notify", "--text", "我整理了三组新的交互参考。");
+  return id;
+}
 console.log(home);
 const child = spawn(join(bin, "workpartner.exe"), ["--tray"], {
   env,
@@ -88,6 +97,25 @@ try {
     });
   };
   await main.locator(".desktop").waitFor({ state: "attached" });
+  await main.getByText("还没有协作成员").waitFor();
+  await shot(main, "empty");
+  await main.getByText("添加本机成员").click();
+  await main.locator(".presets").getByText("Codex").click();
+  assert.deepEqual(cli("find"), []);
+  await main.locator("input[name=role]").fill("后端 · 工程排查");
+  await main.getByText("保存成员").click();
+  await main
+    .locator(".profiles .member")
+    .getByText("Codex", { exact: true })
+    .waitFor();
+  assert.deepEqual(
+    cli("find").map((a) => a.id),
+    ["codex"],
+  );
+  const id = seed();
+  await main.locator("aside button").filter({ hasText: "工作台" }).click();
+  await main.getByText("2 项工作进行中").waitFor();
+  await pause(900);
   await shot(main, "home");
   await dock.locator(".notch").hover();
   await dock.locator(".overview").waitFor();
@@ -96,6 +124,14 @@ try {
   await dock.locator(".pill").click();
   await dock.locator("textarea").fill("保留未发的回复");
   await shot(dock, "reply");
+  const shade = await dock.locator(".overview").evaluate((el) => ({
+    filter: getComputedStyle(el).filter,
+    shade: getComputedStyle(el.firstElementChild, "::after").backgroundColor,
+    opacity: getComputedStyle(el).opacity,
+  }));
+  assert.equal(shade.filter, "none");
+  assert.equal(shade.opacity, "1");
+  assert.notEqual(shade.shade, "rgba(0, 0, 0, 0)");
   await dock.locator("textarea").press("Escape");
   await dock.getByText("上传测试通过", { exact: false }).click();
   await dock.locator(".pill").click();
@@ -108,10 +144,49 @@ try {
     id,
   );
   await dock.getByText("退出回复").click();
+  await dock
+    .locator(".overview .sheet .member")
+    .filter({ hasText: "Codex" })
+    .click();
+  await dock.getByText("退出编辑").waitFor();
+  await shot(dock, "direct");
+  const [parent, box] = await Promise.all([
+    dock.locator(".float").boundingBox(),
+    dock.locator(".compose").boundingBox(),
+  ]);
+  assert.ok(
+    box.width > parent.width &&
+      box.x > 0 &&
+      box.y + box.height < (await dock.evaluate(() => innerHeight)),
+  );
+  await dock.getByText("退出编辑").click();
   await dock.locator('[title="收起全部"]').click();
   await pause(500);
   await main.getByText("外观与停靠", { exact: true }).click();
   await shot(main, "appearance");
+  const size = main.locator(".rim-settings select").first();
+  const notch = dock.locator(".notch");
+  const before = await notch.boundingBox();
+  await size.selectOption("3");
+  await dock
+    .locator('.notch-rim polygon[stroke-width="6"]')
+    .waitFor({ state: "attached", timeout: 4500 });
+  assert.deepEqual(await notch.boundingBox(), before);
+  await main.locator(".rim-settings select").last().selectOption("75");
+  await main.getByLabel("刘海描边").fill("#d88355");
+  await dock
+    .locator('.notch-rim polygon[stroke="#d88355"]')
+    .waitFor({ state: "attached", timeout: 4500 });
+  await notch.hover();
+  await dock.locator(".overview").waitFor();
+  await shot(dock, "bold-rim");
+  await dock.locator('[title="收起全部"]').click();
+  await main.getByText("恢复默认").click();
+  await dock
+    .locator('.notch-rim polygon[stroke-width="2"][stroke="currentColor"]')
+    .waitFor({ state: "attached", timeout: 4500 });
+  await main.locator("select").nth(1).selectOption("r");
+  await dock.locator(".notch.edge-r").waitFor();
   await main.locator("select").nth(1).selectOption("l");
   await pause(1800);
   await dock.locator(".notch.edge-l").waitFor();

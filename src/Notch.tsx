@@ -94,7 +94,7 @@ function geometry(
 export function Notch({
   s,
   mode,
-  member = "codex",
+  member = "",
   event = 0,
   edge = "t",
   onOpen,
@@ -140,6 +140,20 @@ export function Notch({
         } as CSSProperties
       }
     >
+      <svg
+        aria-hidden="true"
+        className="notch-rim"
+        viewBox={`0 0 ${w} ${h}`}
+        preserveAspectRatio="none"
+      >
+        <polygon
+          points={points.map(([x, y]) => x + "," + y).join(" ")}
+          stroke={s.prefs.cutRimColor || "currentColor"}
+          strokeWidth={(s.prefs.rimSize ?? 1) * 2}
+          strokeLinejoin="round"
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
       <span className="sign">
         {mode === "quiet" ? (
           <i className="rest" />
@@ -194,12 +208,15 @@ function useNative(
       const boxes: number[][] = [];
       if (view !== "fold") {
         document
-          .querySelectorAll<HTMLElement>(".overview,.float")
+          .querySelectorAll<HTMLElement>(".overview,.float > *")
           .forEach((el) => {
             const b = el.getBoundingClientRect();
+            // The editor extends beyond its flex parent. Track each animated
+            // surface directly, with enough room for its lowered shadow.
             boxes.push(
-              [b.left - 12, b.top - 12, b.right + 12, b.bottom + 12].map((x) =>
-                Math.round(x * scale),
+              [b.left - 18, b.top - 10, b.right + 18, b.bottom + 24].map(
+                (x, i) =>
+                  i < 2 ? Math.floor(x * scale) : Math.ceil(x * scale),
               ),
             );
           });
@@ -217,7 +234,7 @@ function useNative(
       mask();
     });
     document
-      .querySelectorAll(".float,.overview,.notch")
+      .querySelectorAll(".float,.float > *,.overview,.notch")
       .forEach((el) => observer.observe(el));
     mask();
     return () => {
@@ -246,7 +263,7 @@ export function Dock({ s, err }: { s: Snapshot; err: string }) {
     unread = s.inbox.find((m) => !m.seen),
     event = unread?.kind ?? 0;
   const mode = unread ? "alert" : "quiet",
-    geo = geometry(s, mode, "codex", event, edge);
+    geo = geometry(s, mode, "", event, edge);
   const people = s.agents.filter((a) => running(a, s));
   const active = ["read", "edit", "pick"].includes(view),
     locked = view === "edit";
@@ -318,7 +335,7 @@ export function Dock({ s, err }: { s: Snapshot; err: string }) {
       el.style.top =
         Math.max(
           edge === "t" ? geo.h + 12 : 16,
-          Math.min(y, window.innerHeight - el.offsetHeight - 15),
+          Math.min(y, window.innerHeight - el.offsetHeight - 24),
         ) + "px";
     };
     place();
@@ -380,11 +397,14 @@ export function Dock({ s, err }: { s: Snapshot; err: string }) {
                 className="surface"
                 onClick={() => {
                   row.current = null;
-                  setView("pick");
+                  if (!members.length) {
+                    call("main", { section: "agents" });
+                    fold();
+                  } else setView("pick");
                 }}
               >
                 <SquarePen />
-                发消息
+                {members.length ? "发消息" : "添加成员"}
               </button>
               <button
                 className="surface"

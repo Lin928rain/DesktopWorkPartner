@@ -1,4 +1,5 @@
 pub mod link;
+pub mod shortcut;
 pub mod store;
 
 #[cfg(test)]
@@ -10,8 +11,43 @@ mod tests {
         Ok((Store::open(&path)?, path))
     }
     #[test]
+    fn empty_directory_and_legacy_presets() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let s = Store::open(root)?;
+        assert!(s.agents()?.is_empty());
+        for (id, name, role) in [
+            ("codex", "Codex", "后端 · 工程排查"),
+            ("claude", "Claude Code", "前端 · 动效设计"),
+            ("agy", "Antigravity", "调研 · 创意构思"),
+        ] {
+            s.save_agent(id, name, role)?;
+        }
+        s.save_agent("local", "自定义", "")?;
+        s.send(Send {
+            sender: "claude".into(),
+            dest: "user".into(),
+            text: "hi".into(),
+            ..Default::default()
+        })?;
+        s.set_pref("eyes-agy", serde_json::json!([1, 2]))?;
+        s.db.execute("DELETE FROM config WHERE k='manual_members'", [])?;
+        drop(s);
+        let s = Store::open(root)?;
+        assert_eq!(s.agents()?.len(), 3);
+        assert!(!s.known("codex")? && s.known("agy")? && s.known("claude")? && s.known("local")?);
+        assert!(s.task("codex", "hidden").is_err());
+        assert_eq!(s.inbox("user", None, false, 1)?[0].text, "hi");
+        s.save_agent("codex", "Codex", "后端 · 工程排查")?;
+        drop(s);
+        assert_eq!(Store::open(root)?.agents()?.len(), 4);
+        Ok(())
+    }
+    #[test]
     fn routed_mail_survives_restart() -> Result<()> {
         let (s, p) = scratch()?;
+        s.save_agent("codex", "Codex", "")?;
+        s.save_agent("claude", "Claude Code", "")?;
         let m = s.send(Send {
             sender: "codex".into(),
             dest: "user".into(),

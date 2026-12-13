@@ -289,6 +289,8 @@ mod tests {
     fn two_devices_reconnect_and_reply() -> Result<()> {
         let (a, ra) = scratch()?;
         let (b, rb) = scratch()?;
+        a.save_agent("codex", "Codex", "")?;
+        b.save_agent("claude", "Claude Code", "")?;
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
         let code = config(&a, "host", &addr.to_string())?;
