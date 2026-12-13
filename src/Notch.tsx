@@ -5,6 +5,8 @@ import {
   useState,
   CSSProperties,
 } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { EyePair, Look, eyeExtent, initialLook } from "./Eyes";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Bell,
@@ -73,46 +75,40 @@ function shape(w: number, h: number) {
 function geometry(
   s: Snapshot,
   mode: string,
-  member: string,
+  look: Look | undefined,
   event: number,
   edge: string,
 ) {
-  const [eye, pupil] = s.prefs["eyes-" + member.replace("/", "-")] || [0, 0];
   const glyph = s.prefs["glyph" + event] ?? event;
   let w = 118,
     h = 16;
   if (mode === "watch") {
-    w = [148, 158, 166, 146][eye];
-    h = (edge === "t" ? [36, 39, 31, 33] : [45, 53, 57, 51])[eye];
+    const [width, height] = eyeExtent(look || initialLook(s, ""));
+    w = Math.max(146, Math.ceil((edge === "t" ? width : height) * 2.1 + 22));
+    h = (edge === "t" ? height : width) + 17;
   }
   if (mode === "alert") {
     w = [136, 114, 152, 110, 122, 102, 124, 118][glyph];
     h = [30, 38, 33, 34, 37, 36, 35, 33][glyph];
   }
-  return { w, h, eye, pupil, glyph, points: shape(w, h) };
+  return { w, h, glyph, points: shape(w, h) };
 }
 export function Notch({
   s,
   mode,
-  member = "",
+  look,
   event = 0,
   edge = "t",
   onOpen,
 }: {
   s: Snapshot;
   mode: string;
-  member?: string;
+  look?: Look;
   event?: number;
   edge?: string;
   onOpen?: () => void;
 }) {
-  const { w, h, eye, pupil, glyph, points } = geometry(
-    s,
-    mode,
-    member,
-    event,
-    edge,
-  );
+  const { w, h, glyph, points } = geometry(s, mode, look, event, edge);
   const Icon = icons[glyph];
   const cut = s.prefs.cut || "#101715";
   const light =
@@ -146,7 +142,8 @@ export function Notch({
         viewBox={`0 0 ${w} ${h}`}
         preserveAspectRatio="none"
       >
-        <polygon
+        {/* Leave the screen-facing edge open, including when rotated. */}
+        <polyline
           points={points.map(([x, y]) => x + "," + y).join(" ")}
           stroke={s.prefs.cutRimColor || "currentColor"}
           strokeWidth={(s.prefs.rimSize ?? 1) * 2}
@@ -158,10 +155,7 @@ export function Notch({
         {mode === "quiet" ? (
           <i className="rest" />
         ) : mode === "watch" ? (
-          <span className={"eyes eye" + eye + " pupil" + pupil}>
-            <i />
-            <i />
-          </span>
+          <EyePair look={look || initialLook(s, "")} />
         ) : (
           <Icon />
         )}
@@ -262,8 +256,21 @@ export function Dock({ s, err }: { s: Snapshot; err: string }) {
   const edge = s.prefs.edge || "t",
     unread = s.inbox.find((m) => !m.seen),
     event = unread?.kind ?? 0;
-  const mode = unread ? "alert" : "quiet",
-    geo = geometry(s, mode, "", event, edge);
+  const [preview, showPreview] = useState<Look>();
+  useEffect(() => {
+    let timer = 0;
+    const off = listen<Look>("eyes-preview", ({ payload }) => {
+      showPreview(payload);
+      clearTimeout(timer);
+      timer = window.setTimeout(() => showPreview(undefined), 5000);
+    });
+    return () => {
+      clearTimeout(timer);
+      void off.then((f) => f());
+    };
+  }, []);
+  const mode = preview ? "watch" : unread ? "alert" : "quiet",
+    geo = geometry(s, mode, preview, event, edge);
   const people = s.agents.filter((a) => running(a, s));
   const active = ["read", "edit", "pick"].includes(view),
     locked = view === "edit";
@@ -276,7 +283,15 @@ export function Dock({ s, err }: { s: Snapshot; err: string }) {
     edge,
     mode,
     view,
-    JSON.stringify([s.prefs, event, offset, people.length, inbox.length]),
+    JSON.stringify([
+      s.prefs,
+      geo.w,
+      geo.h,
+      event,
+      offset,
+      people.length,
+      inbox.length,
+    ]),
   );
   function cancel() {
     clearTimeout(close.current);
@@ -381,7 +396,14 @@ export function Dock({ s, err }: { s: Snapshot; err: string }) {
         if (active && !(e.target as Element).closest(".float,.notch")) back();
       }}
     >
-      <Notch s={s} mode={mode} event={event} edge={edge} onOpen={open} />
+      <Notch
+        s={s}
+        look={preview}
+        mode={mode}
+        event={event}
+        edge={edge}
+        onOpen={open}
+      />
       {view !== "fold" && (
         <div className={"flight " + (active ? "deep" : "")}>
           <section

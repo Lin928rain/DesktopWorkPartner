@@ -16,9 +16,14 @@ const env = {
   ...process.env,
   COMPUTERNAME: "Studio",
   DWP_HOME: home,
+  CODEX_HOME: join(home, "codex"),
+  OPENAI_BASE_URL: "http://127.0.0.1:1/v1",
   WEBVIEW2_USER_DATA_FOLDER: join(home, "webview"),
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=" + port,
 };
+mkdirSync(env.CODEX_HOME);
+for (const k of Object.keys(env))
+  if (/KEY|TOKEN|CODEX_THREAD_ID|CODEX_SESSION_ID/.test(k)) delete env[k];
 const cli = (...args) =>
   JSON.parse(
     execFileSync(join(bin, "dwp.exe"), args, {
@@ -164,26 +169,71 @@ try {
   await pause(500);
   await main.getByText("外观与停靠", { exact: true }).click();
   await shot(main, "appearance");
+  const eyes = main.locator(".iris-editor");
+  const option = main.getByLabel("眼睛样式成员");
+  await option.selectOption("codex");
+  await eyes.getByLabel("上传眼眶").setInputFiles("src-tauri/icons/icon.png");
+  await eyes.locator("img").nth(1).waitFor();
+  await eyes.getByRole("button", { name: "右眼", exact: true }).click();
+  await eyes.getByRole("button", { name: "瞳孔", exact: true }).click();
+  await eyes.getByLabel("上传瞳孔").setInputFiles("src-tauri/icons/icon.png");
+  await eyes.locator("img").nth(2).waitFor();
+  await eyes.getByLabel("瞳孔水平偏移").press("ArrowRight");
+  await eyes.getByText("保存样式").click();
+  await eyes.getByText("眼睛样式已保存").waitFor();
+  await eyes.screenshot({ path: resolve(".build/eyes.png") });
+  await option.selectOption("claude");
+  await eyes.getByText("试戴 5 秒").waitFor();
+  assert.equal(await eyes.locator("img").count(), 0);
+  await option.selectOption("codex");
+  await eyes.locator("img").nth(2).waitFor();
+  await eyes.getByText("试戴 5 秒").click();
+  await dock.locator(".iris-pair img").nth(2).waitFor();
+  assert.equal(await dock.locator(".iris-pair img").count(), 3);
+  assert.match(
+    await dock.locator(".iris-pair img").last().getAttribute("style"),
+    /translate\(2px/,
+  );
+  await pause(420);
+  await dock
+    .locator(".notch")
+    .screenshot({ path: resolve(".build/eye-notch.png") });
+  await dock
+    .locator(".iris-pair")
+    .waitFor({ state: "detached", timeout: 6500 });
+  await pause(500);
   const size = main.locator(".rim-settings select").first();
   const notch = dock.locator(".notch");
+  assert.equal(await notch.locator(".notch-rim polygon").count(), 0);
   const before = await notch.boundingBox();
   await size.selectOption("3");
   await dock
-    .locator('.notch-rim polygon[stroke-width="6"]')
+    .locator('.notch-rim polyline[stroke-width="6"]')
     .waitFor({ state: "attached", timeout: 4500 });
   assert.deepEqual(await notch.boundingBox(), before);
   await main.locator(".rim-settings select").last().selectOption("75");
   await main.getByLabel("刘海描边").fill("#d88355");
   await dock
-    .locator('.notch-rim polygon[stroke="#d88355"]')
+    .locator('.notch-rim polyline[stroke="#d88355"]')
     .waitFor({ state: "attached", timeout: 4500 });
+  // The open outline must touch only the two corners of the screen edge.
+  assert.equal(
+    await notch
+      .locator(".notch-rim polyline")
+      .evaluate((p) =>
+        p.isPointInStroke(
+          new DOMPoint(p.ownerSVGElement.viewBox.baseVal.width / 2, 0),
+        ),
+      ),
+    false,
+  );
   await notch.hover();
   await dock.locator(".overview").waitFor();
   await shot(dock, "bold-rim");
   await dock.locator('[title="收起全部"]').click();
   await main.getByText("恢复默认").click();
   await dock
-    .locator('.notch-rim polygon[stroke-width="2"][stroke="currentColor"]')
+    .locator('.notch-rim polyline[stroke-width="2"][stroke="currentColor"]')
     .waitFor({ state: "attached", timeout: 4500 });
   await main.locator("select").nth(1).selectOption("r");
   await dock.locator(".notch.edge-r").waitFor();
@@ -192,6 +242,14 @@ try {
   await dock.locator(".notch.edge-l").waitFor();
   await main.getByText("成员与互动", { exact: true }).click();
   await shot(main, "members");
+  if (process.env.DWP_QUEUE_TEST) {
+    const { testQueue } = await import("./queue.mjs");
+    await main
+      .locator(".profiles .member")
+      .filter({ hasText: "Codex" })
+      .click();
+    await testQueue(env, main, cli);
+  }
   await main.locator("aside button").filter({ hasText: "版本更新" }).click();
   await main.locator(".versions").waitFor();
   const pref = main.locator(".auto-check input");

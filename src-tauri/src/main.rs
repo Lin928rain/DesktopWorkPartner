@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod codex;
 mod update;
 use anyhow::{bail, ensure, Context, Result};
 use desktop_work_partner::{link, shortcut, store::*};
@@ -78,6 +79,37 @@ fn api(app: &AppHandle, s: &Store, action: &str, v: Value) -> Result<Value> {
     let mut data = Value::Null;
     match action {
         "snapshot" => return s.snapshot(),
+        "eye_get" | "eye_set" => {
+            let key = format!("eye-design:{}", arg(&v, "key")?);
+            ensure!(key.len() <= 512, "成员标识过长");
+            if action == "eye_get" {
+                if let Some(saved) = s.get(&key)? {
+                    data = serde_json::from_str(&saved)?;
+                }
+            } else {
+                let look = &v["look"];
+                let encoded = serde_json::to_string(look)?;
+                ensure!(
+                    encoded.len() <= 1024 * 1024 && look.as_array().is_some_and(|a| a.len() == 2),
+                    "眼睛样式无效或过大"
+                );
+                for eye in look.as_array().unwrap() {
+                    for layer in [&eye["frame"], &eye["pupil"]] {
+                        ensure!(
+                            layer["w"].is_number()
+                                && layer["h"].is_number()
+                                && (layer["image"].is_null()
+                                    || layer["image"]
+                                        .as_str()
+                                        .is_some_and(|s| s.starts_with("data:image/png;base64,"))),
+                            "眼睛图层格式错误"
+                        );
+                    }
+                }
+                s.put(&key, &encoded)?
+            }
+        }
+        "codex_bind" => s.bind_codex(arg(&v, "agent")?, arg(&v, "thread")?)?,
         "agent" => s.save_agent(arg(&v, "id")?, arg(&v, "name")?, arg(&v, "role")?)?,
         "pref" => s.set_pref(arg(&v, "key")?, v["value"].clone())?,
         "send" => {
@@ -307,6 +339,7 @@ fn main() {
         }))
         .manage(Node(Mutex::new(db)))
         .invoke_handler(tauri::generate_handler![
+            codex::codex_threads,
             update::check_update,
             update::install_update,
             call,
@@ -358,6 +391,7 @@ fn main() {
                 app.get_webview_window("main").unwrap().show()?
             }
             link::worker();
+            codex::worker();
             Ok(())
         })
         .on_window_event(|win, event| {
@@ -369,7 +403,6 @@ fn main() {
         .run(context)
         .expect("无法启动 WorkPartner");
 }
-
 #[test]
 fn isolated_install_does_not_overwrite() -> Result<()> {
     let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

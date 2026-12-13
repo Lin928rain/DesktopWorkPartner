@@ -11,6 +11,39 @@ mod tests {
         Ok((Store::open(&path)?, path))
     }
     #[test]
+    fn codex_binding_is_explicit_and_revocable() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let s = Store::open(temp.path())?;
+        let id = uuid::Uuid::new_v4().to_string();
+        s.save_agent("a", "A", "")?;
+        s.save_agent("b", "B", "")?;
+        let send = || {
+            s.send(Send {
+                sender: "user".into(),
+                dest: "a".into(),
+                text: "hi".into(),
+                ..Default::default()
+            })
+        };
+        send()?;
+        assert!(s.bind_codex("user", &id).is_err());
+        assert!(s.bind_codex("a", "malformed").is_err());
+        s.bind_codex("a", &id)?;
+        assert!(s.bind_codex("b", &id).is_err());
+        assert!(s.snapshot()?["codex"]["a"]["status"].is_null());
+        let msg = send()?;
+        assert!(!s.insert(&msg)?);
+        assert_eq!(s.snapshot()?["codex"]["a"]["status"], "pending");
+        s.bind_codex("a", "")?;
+        assert_eq!(
+            s.db.query_row("SELECT status FROM codex_jobs", [], |r| r
+                .get::<_, String>(0))?,
+            "cancelled"
+        );
+        assert_eq!(s.snapshot()?["codex"], serde_json::json!({}));
+        Ok(())
+    }
+    #[test]
     fn empty_directory_and_legacy_presets() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();

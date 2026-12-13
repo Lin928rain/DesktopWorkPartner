@@ -851,6 +851,23 @@ header small {
   top: 50%;
   transform: translate(-50%, -50%) rotate(90deg) translateY(50%);
 }
+.codex-binding {
+  border-block: 1px solid var(--line);
+  margin-top: 20px;
+  padding: 14px 0;
+  overflow-wrap: anywhere;
+}
+.codex-binding summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--strong);
+}
+.codex-binding .row input {
+  width: 160px;
+}
+.codex-binding select {
+  max-width: 100%;
+}
 .sign {
   display: flex;
   align-items: center;
@@ -871,67 +888,6 @@ header small {
 }
 .notch:not(.edge-t) .rest {
   transform: rotate(90deg);
-}
-.eyes {
-  display: flex;
-  gap: 5px;
-}
-.eyes i {
-  display: grid;
-  place-items: center;
-  background: currentColor;
-  border-radius: 60%;
-  width: 15px;
-  height: 19px;
-}
-.eye1 i {
-  width: 20px;
-  height: 20px;
-}
-.eye2 i {
-  width: 21px;
-  height: 14px;
-  border-radius: 70% 20% 70% 20%;
-  rotate: 15deg;
-}
-.eye2 i + i {
-  border-radius: 20% 70% 20% 70%;
-  rotate: -15deg;
-}
-.eye3 i {
-  width: 18px;
-  height: 16px;
-  border-radius: 6px;
-}
-.eyes i:before {
-  content: "";
-  width: 7px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--cut);
-  translate: 1px 1px;
-}
-.pupil1 i:before {
-  height: 8px;
-  width: 8px;
-}
-.pupil2 i:before {
-  width: 4px;
-}
-.pupil3 i:before {
-  border-radius: 0;
-  width: 11px;
-  height: 11px;
-  clip-path: polygon(
-    50% 0,
-    65% 35%,
-    100% 50%,
-    65% 65%,
-    50% 100%,
-    35% 65%,
-    0 50%,
-    35% 35%
-  );
 }
 .dock,
 .flight {

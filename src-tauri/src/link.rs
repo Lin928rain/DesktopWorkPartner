@@ -291,6 +291,8 @@ mod tests {
         let (b, rb) = scratch()?;
         a.save_agent("codex", "Codex", "")?;
         b.save_agent("claude", "Claude Code", "")?;
+        a.bind_codex("codex", &uuid::Uuid::new_v4().to_string())?;
+        b.bind_codex("claude", &uuid::Uuid::new_v4().to_string())?;
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
         let code = config(&a, "host", &addr.to_string())?;
@@ -306,6 +308,12 @@ mod tests {
                 let inbox = b.inbox("claude", None, false, 10)?;
                 if let Some(m) = inbox.first() {
                     assert_eq!(inbox.len(), 1);
+                    assert_eq!(b.snapshot()?["codex"]["claude"]["status"], "pending");
+                    assert_eq!(
+                        b.db.query_row("SELECT COUNT(*) FROM codex_jobs", [], |r| r
+                            .get::<_, i64>(0))?,
+                        1
+                    );
                     assert_eq!(b.read_file(&m.files[0])?.len(), 150000);
                     if b.query("WHERE sender='claude'", [])?.is_empty() {
                         b.send(Send {
@@ -340,6 +348,7 @@ mod tests {
             exchange(&a, &mut ch, true, &key)?;
         }
         handle.join().unwrap()?;
+        assert!(a.snapshot()?["codex"]["codex"]["status"].is_null());
         assert_eq!(a.inbox("codex", Some("A"), false, 5)?[0].text, "通过");
         assert!(a.inbox("codex", Some("B"), false, 5)?.is_empty());
         let original = a.inbox("codex", Some("A"), false, 5)?.remove(0);

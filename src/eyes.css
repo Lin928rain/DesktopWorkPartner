@@ -1,0 +1,130 @@
+.iris-editor {
+  margin: 2px 0 16px;
+  container-type: inline-size;
+}
+.iris-stage {
+  height: 130px;
+  display: grid;
+  place-items: center;
+  position: relative;
+  border-radius: 16px;
+  overflow: hidden;
+}
+.iris-stage small {
+  position: absolute;
+  left: 14px;
+  bottom: 8px;
+  color: inherit;
+  opacity: 0.6;
+  font-size: 11px;
+}
+.iris-stage .iris-pair {
+  scale: 3;
+}
+.iris-pair {
+  display: block;
+  width: 64px;
+  height: 36px;
+  position: relative;
+  pointer-events: none;
+}
+.iris-center,
+.iris-layer {
+  position: absolute;
+  top: 50%;
+}
+.iris-layer {
+  display: block;
+  left: 50%;
+  max-width: none;
+}
+.iris-editor fieldset {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+  margin: 12px 0 6px;
+}
+.iris-tabs {
+  display: flex;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 3px;
+}
+.iris-tabs button {
+  padding: 5px 12px;
+  border-radius: 9px;
+  color: var(--muted);
+}
+.iris-tabs button[aria-pressed="true"] {
+  background: var(--paper);
+  color: var(--strong);
+  box-shadow: var(--shadow);
+  font-weight: 600;
+}
+.iris-tools {
+  margin: 14px 0 4px;
+}
+.iris-tools input[type="color"] {
+  width: 44px;
+}
+.iris-file {
+  margin: 0;
+  position: relative;
+  align-items: center;
+  flex-direction: row;
+  background: var(--gentle);
+  color: var(--strong);
+  padding: 8px 12px;
+  border-radius: 11px;
+  overflow: hidden;
+}
+.iris-file input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.iris-file:focus-within {
+  outline: 2px solid var(--strong);
+  outline-offset: -2px;
+}
+.iris-ranges {
+  margin: 16px 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 24px;
+}
+.iris-ranges label {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 3px;
+  margin: 0;
+  min-width: 0;
+}
+.iris-ranges output {
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+}
+.iris-ranges input {
+  grid-column: span 2;
+  width: 100%;
+  height: 18px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  margin: 0;
+  padding: 0;
+}
+@container (max-width:390px) {
+  .iris-tabs button {
+    padding-inline: 7px;
+  }
+  .iris-editor button {
+    font-size: 12px;
+    padding-inline: 8px;
+  }
+  .iris-ranges {
+    column-gap: 14px;
+  }
+}

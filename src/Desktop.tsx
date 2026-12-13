@@ -54,10 +54,9 @@ import {
   connected,
   events,
   features,
-  eyeSets,
-  pupils,
   glyphNames,
 } from "./shared";
+import { Eyes, useLook } from "./Eyes";
 import { Notch } from "./Notch";
 import { Updates, useUpdates } from "./Updates";
 import logo from "../icon.svg";
@@ -667,6 +666,7 @@ function AgentForm({
       </form>
       {a && !far && (
         <>
+          <CodexBinding s={s} id={key} key={key} />
           <h3>桌面互动偏好</h3>
           <div className="switches">
             {features.map((v, i) => (
@@ -692,45 +692,132 @@ function AgentForm({
       {a && (
         <>
           <h3>眼睛样式</h3>
-          <Eyes s={s} id={key} />
+          <MemberEyes s={s} id={key} />
         </>
       )}
     </div>
   );
 }
-function Eyes({ s, id }: { s: Snapshot; id: string }) {
-  const key = "eyes-" + id.replace("/", "-"),
-    style = s.prefs[key] || [0, 0];
+function CodexBinding({ s, id }: { s: Snapshot; id: string }) {
+  const [rows, setRows] =
+      useState<{ id: string; title: string; cwd: string }[]>(),
+    [pending, busy] = useState(false),
+    [term, search] = useState(""),
+    [thread, select] = useState(""),
+    [error, report] = useState("");
+  const current = Object.hasOwn(s.codex, id) ? s.codex[id] : null;
+  const status: Record<string, string> = {
+    pending: "等待入队",
+    sending: "正在投递",
+    queued: "已入原生队列，执行状态未知",
+    read: "已读，跳过提醒",
+    unknown:
+      "未确认入队，请检查 Codex 和成员收件箱。为避免重复，系统不会自动重试。",
+  };
+  async function run(fn: () => Promise<void>) {
+    busy(true);
+    report("");
+    try {
+      await fn();
+    } catch (e) {
+      report(String(e));
+    } finally {
+      busy(false);
+    }
+  }
+  function list() {
+    void run(async () => {
+      select("");
+      setRows(await invoke("codex_threads", { search: term }));
+    });
+  }
+  function bind(thread: string) {
+    void run(async () => {
+      await call("codex_bind", { agent: id, thread });
+      setRows(undefined);
+      select("");
+      refresh();
+    });
+  }
   return (
-    <div className="row">
-      <label className="grow">
-        眼形
-        <select
-          value={style[0]}
-          onChange={(e) => setPref(key, [Number(e.target.value), style[1]])}
-        >
-          {eyeSets.map((n, i) => (
-            <option key={n} value={i}>
-              {n}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="grow">
-        瞳孔
-        <select
-          value={style[1]}
-          onChange={(e) => setPref(key, [style[0], Number(e.target.value)])}
-        >
-          {pupils.map((n, i) => (
-            <option key={n} value={i}>
-              {n}
-            </option>
-          ))}
-        </select>
-      </label>
-    </div>
+    <details className="codex-binding" open={!!current || undefined}>
+      <summary>Codex 原生队列 · {current ? "已绑定" : "实验功能"}</summary>
+      {current ? (
+        <>
+          <p>会话 {current.thread}</p>
+          <small>
+            最近一次投递 ·{" "}
+            {current.status ? status[current.status] : "暂无提醒"}
+          </small>
+          <p>
+            <button disabled={pending} onClick={() => bind("")}>
+              解除绑定
+            </button>
+          </p>
+          <small>解绑会取消待发提醒，无法撤回已开始投递的内容。</small>
+        </>
+      ) : (
+        <>
+          <p>
+            绑定后，本机和配对设备发给此成员的新消息会触发 Codex
+            查收提醒，可能消耗模型额度。回复只进收件箱。请选定可信设备和会话。
+          </p>
+          <div className="row wrap">
+            <input
+              aria-label="搜索 Codex 会话"
+              className="grow"
+              placeholder="会话名称或完整 ID（可选）"
+              value={term}
+              onChange={(e) => search(e.target.value)}
+            />
+            <button className="soft" disabled={pending} onClick={list}>
+              {pending ? "处理中…" : "读取本机会话"}
+            </button>
+          </div>
+          {rows &&
+            (rows.length ? (
+              <>
+                <label>
+                  最近的本机会话
+                  <select
+                    aria-label="Codex 会话"
+                    value={thread}
+                    onChange={(e) => select(e.target.value)}
+                  >
+                    <option value="">请选择会话</option>
+                    {rows.map((r) => (
+                      <option value={r.id} key={r.id}>
+                        {r.title} · {r.id.slice(-10)} · {r.cwd}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <small>{thread}</small>
+                <div>
+                  <button
+                    className="primary"
+                    disabled={!thread || pending}
+                    onClick={() => bind(thread)}
+                  >
+                    绑定并启用
+                  </button>
+                </div>
+              </>
+            ) : (
+              <small>没有找到会话，请调整关键词或检查 Codex 版本。</small>
+            ))}
+        </>
+      )}
+      {error && <p role="alert">{error}</p>}
+      <p className="help">
+        只向队列写入查收命令。会话空闲或关闭时，可能需要手动打开原应用才能处理。
+      </p>
+    </details>
   );
+}
+function MemberEyes({ s, id }: { s: Snapshot; id: string }) {
+  const state = useLook(s, id);
+  return <Eyes key={state.key} state={state} s={s} />;
 }
 function Appearance({ s }: { s: Snapshot }) {
   const [screens, set] = useState<string[]>([]),
@@ -741,13 +828,12 @@ function Appearance({ s }: { s: Snapshot }) {
     invoke<string[]>("monitors").then(set).catch(showError);
   }, []);
   const p = s.prefs;
-  const member = s.agents.some((a) => a.id === selected)
-    ? selected
-    : s.agents[0]?.id;
+  const member = s.agents.some((a) => a.id === selected) ? selected : "";
+  const eyes = useLook(s, member);
   return (
     <div className="sheet pad">
       <div className="preview">
-        <Notch s={s} mode={mode} member={member} event={event} />
+        <Notch s={s} mode={mode} look={eyes.look} event={event} />
         <small>形态预览 · 不读取屏幕</small>
         <div className="row">
           {["常态", "观看", "提醒"].map((v, i) => (
@@ -881,31 +967,25 @@ function Appearance({ s }: { s: Snapshot }) {
         ))}
       </div>
       <h3>个性化眼睛</h3>
-      {!member ? (
-        <p className="help">添加成员后，可以分别设置眼形和瞳孔。</p>
-      ) : (
-        <div className="row">
-          <label className="grow">
-            成员
-            <select
-              value={member}
-              onChange={(e) => {
-                pick(e.target.value);
-                change("watch");
-              }}
-            >
-              {s.agents.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="grow" onFocus={() => change("watch")}>
-            <Eyes s={s} id={member} />
-          </div>
-        </div>
-      )}
+      <label>
+        应用到
+        <select
+          aria-label="眼睛样式成员"
+          value={member}
+          onChange={(e) => {
+            pick(e.target.value);
+            change("watch");
+          }}
+        >
+          <option value="">默认样式</option>
+          {s.agents.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name} · {a.id}
+            </option>
+          ))}
+        </select>
+      </label>
+      <Eyes key={eyes.key} s={s} state={eyes} watch={() => change("watch")} />
       <h3>提醒图标</h3>
       <div className="row wrap">
         <select

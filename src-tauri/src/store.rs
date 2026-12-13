@@ -97,6 +97,10 @@ impl Store {
   CREATE TABLE IF NOT EXISTS unused_presets(id TEXT PRIMARY KEY);
   CREATE VIEW IF NOT EXISTS active_agents AS SELECT * FROM agents WHERE id NOT IN (SELECT id FROM unused_presets);
   CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, sender TEXT,dest TEXT,body TEXT,state TEXT,seen INTEGER DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS codex_bindings(member TEXT PRIMARY KEY,thread TEXT NOT NULL UNIQUE);
+  CREATE TABLE IF NOT EXISTS codex_jobs(message TEXT PRIMARY KEY,member TEXT NOT NULL,thread TEXT NOT NULL,status TEXT NOT NULL);
+  CREATE INDEX IF NOT EXISTS jobs_status ON codex_jobs(status);
+  CREATE INDEX IF NOT EXISTS jobs_member ON codex_jobs(member,thread);
   CREATE INDEX IF NOT EXISTS inbox ON messages(dest,seen);
   CREATE INDEX IF NOT EXISTS queued ON messages(state);")?;
         db.execute("INSERT OR IGNORE INTO config VALUES('device',?1)", [uid()])?;
@@ -357,10 +361,54 @@ impl Store {
         Ok(m)
     }
     pub fn insert(&self, m: &Message) -> Result<bool> {
-        Ok(self.db.execute(
+        let inserted = self.db.execute(
             "INSERT OR IGNORE INTO messages(id,sender,dest,body,state) VALUES(?,?,?,?,?)",
             params![m.id, m.sender, m.dest, serde_json::to_string(m)?, m.state],
-        )? == 1)
+        )? == 1;
+        // The message and job share the sender or LAN receiver's transaction.
+        // Never wake a model recursively for automatic replies.
+        if inserted && m.parent.is_none() && m.state == "stored" && m.target_session.is_none() {
+            self.db.execute("INSERT OR IGNORE INTO codex_jobs SELECT ?1,member,thread,'pending' FROM codex_bindings WHERE member=?2",params![m.id,m.dest])?;
+        }
+        Ok(inserted)
+    }
+    pub fn bind_codex(&self, member: &str, thread: &str) -> Result<()> {
+        ensure!(
+            member != "user" && valid(member) && self.known(member)?,
+            "请选择本机成员"
+        );
+        let tx = self.db.unchecked_transaction()?;
+        if thread.is_empty() {
+            tx.execute("DELETE FROM codex_bindings WHERE member=?", [member])?;
+            tx.execute(
+                "UPDATE codex_jobs SET status='cancelled' WHERE member=? AND status='pending'",
+                [member],
+            )?;
+        } else {
+            ensure!(
+                Uuid::parse_str(thread)?.to_string() == thread,
+                "无效的会话 ID"
+            );
+            ensure!(
+                tx.execute(
+                    "INSERT OR IGNORE INTO codex_bindings VALUES(?,?)",
+                    [member, thread]
+                )? == 1,
+                "成员或会话已绑定，请先解除原绑定"
+            );
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    fn codex_bindings(&self) -> Result<Value> {
+        let mut bindings = json!({});
+        let mut st=self.db.prepare("SELECT member,thread,(SELECT status FROM codex_jobs j WHERE j.member=b.member AND j.thread=b.thread AND status!='cancelled' ORDER BY j.rowid DESC LIMIT 1) FROM codex_bindings b")?;
+        let mut rows = st.query([])?;
+        while let Some(row) = rows.next()? {
+            bindings[row.get::<_, String>(0)?] =
+                json!({"thread":row.get::<_,String>(1)?,"status":row.get::<_,Option<String>>(2)?});
+        }
+        Ok(bindings)
     }
     pub fn query(&self, sql: &str, args: impl rusqlite::Params) -> Result<Vec<Message>> {
         let mut st = self
@@ -406,7 +454,7 @@ impl Store {
         let prefs: Value =
             serde_json::from_str(&self.get("prefs")?.unwrap_or_else(|| "{}".into()))?;
         Ok(
-            json!({"agents":self.directory()?,"name":self.name(),"device":self.device()?,"prefs":prefs,
+            json!({"codex":self.codex_bindings()?,"agents":self.directory()?,"name":self.name(),"device":self.device()?,"prefs":prefs,
    "messages":self.query("ORDER BY rowid DESC LIMIT 150",[])?,
    "inbox":self.inbox("user",None,false,30)?,
    "peer":self.get("peer_name")?,"peer_id":self.get("peer_id")?,"last":self.get("peer_last")?.and_then(|s|s.parse::<i64>().ok()),
