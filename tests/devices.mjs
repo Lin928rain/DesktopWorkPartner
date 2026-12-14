@@ -261,10 +261,18 @@ try {
   await choose(screen, "禁止");
   await select.selectOption("user");
   await choose(screen, "自动放行");
-  await host.getByLabel("放行时长").selectOption("15");
+  const duration = host.getByLabel("放行时长");
+  assert.equal(await duration.inputValue(), "60");
+  await duration.selectOption({ label: "无限制" });
   await c.main.screenshot({ path: resolve(".build/access.png") });
   await host.getByText("选择自动分享内容").click();
   await c.main.getByText("结束自动放行").waitFor();
+  await c.main
+    .locator(".share-banner")
+    .getByText(/放行时长无限制/)
+    .waitFor();
+  await host.getByText(/放行时长无限制/).waitFor();
+  assert.equal((await c.api("snapshot")).access.sources[0].expires, null);
   const pickCount = await c.main.evaluate(() => window.pickCount);
   const capture = join(base, "automatic.jpg");
   assert.throws(() => request("watch", "--file", capture));
@@ -293,8 +301,12 @@ try {
   await ui.locator(".viewer").waitFor({ state: "detached" });
   await select.selectOption("art");
   await choose(screen, "自动放行");
+  await duration.selectOption("15");
   await host.getByText("选择自动分享内容").click();
   await c.main.getByText("结束自动放行").waitFor();
+  const remaining =
+    (await c.api("snapshot")).access.sources[0].expires - Date.now();
+  assert.ok(remaining > 14 * 60000 && remaining <= 15 * 60000);
   request("watch", "--file", capture);
   assert.equal(readFileSync(capture)[0], 255);
   await until(async () => !(await c.api("snapshot")).screen);
@@ -321,8 +333,10 @@ try {
     .click();
   const personal = c.main.locator(".profiles .access-panel");
   await choose(personal.getByRole("group", { name: "观看屏幕" }), "自动放行");
+  await personal.getByLabel("放行时长").selectOption({ label: "无限制" });
   await personal.getByText("选择自动分享内容").click();
   await c.main.getByText("结束自动放行").waitFor();
+  assert.equal((await c.api("snapshot")).access.sources[0].expires, null);
   const local = join(base, "local-auto.jpg");
   c.cli("--as", "art", "remote", "local", "watch", "--file", local);
   assert.equal(readFileSync(local)[0], 255);

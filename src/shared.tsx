@@ -54,7 +54,12 @@ export interface Snapshot {
       string,
       { screen: Record<string, string>; files: Record<string, string> }
     >;
-    sources: { slot: string; device: string; id: string; expires: number }[];
+    sources: {
+      slot: string;
+      device: string;
+      id: string;
+      expires: number | null;
+    }[];
   };
   screen: {
     source: string | null;

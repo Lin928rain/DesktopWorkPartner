@@ -206,14 +206,15 @@ struct Source {
     slot: String,
     device: String,
     id: String,
-    expires: i64,
+    // None keeps this particular picker session open without a wall-clock deadline.
+    expires: Option<i64>,
     #[serde(skip)]
     beat: i64,
 }
 static SOURCES: Mutex<Vec<Source>> = Mutex::new(Vec::new());
 fn current(s: &Store, source: &Source) -> bool {
     source.root == s.root
-        && now() < source.expires
+        && source.expires.is_none_or(|deadline| now() < deadline)
         && now() - source.beat < 12000
         && device(s, &source.slot).ok().as_ref() == Some(&source.device)
         && (source.slot == "local" || s.online(&source.slot))
@@ -225,7 +226,11 @@ pub fn prepare(
     minutes: i64,
     expected_screen: &Value,
 ) -> Result<String> {
-    ensure!(matches!(minutes, 15 | 60 | 240 | 1440), "请选择有效时长");
+    let expires = match minutes {
+        0 => None,
+        15 | 60 | 240 | 1440 => Some(now() + minutes * 60000),
+        _ => anyhow::bail!("请选择有效时长"),
+    };
     ensure!(
         device(s, slot)? == expected && (slot == "local" || s.online(slot)),
         "设备已离线或变更"
@@ -247,7 +252,7 @@ pub fn prepare(
         slot: slot.into(),
         device: expected.into(),
         id: id.clone(),
-        expires: now() + minutes * 60000,
+        expires,
         beat: now(),
     });
     Ok(id)
@@ -326,7 +331,7 @@ mod tests {
         let expected = json!(rules.screen);
         assert!(prepare(&s, slot, "seven", 15, &json!({})).is_err());
         assert!(prepare(&s, slot, "eight", 15, &expected).is_err());
-        assert!(prepare(&s, slot, "seven", 0, &expected).is_err());
+        assert!(prepare(&s, slot, "seven", -1, &expected).is_err());
         let id = prepare(&s, slot, "seven", 15, &expected)?;
         heartbeat(&s, &id)?;
         assert!(source(&s, "peer8").is_none());
@@ -337,10 +342,15 @@ mod tests {
             .iter_mut()
             .find(|x| x.id == id)
             .unwrap()
-            .expires = now() - 1;
+            .expires = Some(now() - 1);
         assert!(heartbeat(&s, &id).is_err());
         assert!(source(&s, slot).is_none());
-        let next = prepare(&s, slot, "seven", 60, &expected)?;
+        let next = prepare(&s, slot, "seven", 0, &expected)?;
+        heartbeat(&s, &next)?;
+        let state = snapshot(&s)?;
+        assert_eq!(state["sources"][0]["id"], next);
+        assert_eq!(state["sources"][0].get("expires"), Some(&Value::Null));
+        assert_eq!(source(&s, slot).as_deref(), Some(next.as_str()));
         SOURCES
             .lock()
             .unwrap()

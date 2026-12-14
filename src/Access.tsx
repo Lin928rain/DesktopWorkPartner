@@ -78,7 +78,9 @@ export function AutoBanners({ s }: { s: Snapshot }) {
               </strong>
               <small>
                 {prepared.get(g.id)?.getVideoTracks()[0]?.label || "所选画面"} ·
-                至 {time(g.expires)}
+                {g.expires === null
+                  ? "放行时长无限制"
+                  : "至 " + time(g.expires)}
               </small>
             </div>
             <button className="warn" onClick={() => stopSource(g.id)}>
@@ -228,13 +230,19 @@ export function AccessPanel({
           <strong>自动放行对象 · {auto.join("、")}</strong>
           {source ? (
             <small>
-              自动放行至 {time(source.expires)}，可在主界面顶部随时结束。
+              {source.expires === null
+                ? "放行时长无限制"
+                : "自动放行至 " + time(source.expires)}
+              ，可在主界面顶部随时结束。
             </small>
           ) : (
             <>
               <small>
-                先选择窗口或屏幕，期间可反复观看，每次最多 60
-                秒。未选择或到期后改为每次询问。关闭主窗口或断线会结束放行。待命时系统可能仍显示分享提示。
+                先选择窗口或屏幕，期间可反复观看，每次最多 60 秒。
+                {minutes === 0
+                  ? "不限时长，仅本次分享有效。"
+                  : "未选择或到期后改为每次询问。"}
+                关闭主窗口或断线会结束放行。待命时系统可能仍显示分享提示。
               </small>
               <div className="row wrap">
                 <select
@@ -246,6 +254,7 @@ export function AccessPanel({
                   <option value="60">1 小时</option>
                   <option value="240">4 小时</option>
                   <option value="1440">24 小时</option>
+                  <option value="0">无限制</option>
                 </select>
                 <button
                   className="primary"
