@@ -1,3 +1,21 @@
+.transfer textarea {
+  width: 100%;
+  padding: 12px;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+}
+.transfer select {
+  max-width: 100%;
+}
+.transfer > .row {
+  margin: 8px 0;
+}
+.transfer .session-list button {
+  white-space: normal;
+  line-height: 1.55;
+}
 .client-picker,
 .receiver {
   margin: 16px 0;
@@ -53,6 +71,10 @@
   height: 27px;
 }
 .client-list > div {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
   border-bottom: 1px solid var(--line);
   padding: 8px;
 }

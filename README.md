@@ -1,6 +1,6 @@
 # WorkPartner
 
-在原厂客户端里继续写代码，用桌面刘海查看任务和回复消息。这个版本可在本机使用，也可以连接一台可信的局域网电脑。桌面应用和命令行共用本地收件箱。
+在原厂客户端里继续写代码，用桌面刘海查看任务和回复消息。这个版本可在本机使用，也可以同时连接多台可信的局域网电脑。桌面应用和命令行共用本地收件箱。
 
 [下载 Windows x64 便携版](https://github.com/Lin928rain/DesktopWorkPartner/releases/latest)　·　[架构设计](https://github.com/Lin928rain/DesktopWorkPartner/blob/main/ARCHITECTURE.md)　·　[反馈问题](https://github.com/Lin928rain/DesktopWorkPartner/issues)
 
@@ -38,7 +38,7 @@ v0.1.0 还没有更新入口，首次升级请从托盘退出旧版本，将新�
 
 ## 接入 Agent
 
-首次打开时成员列表为空。在「成员与互动」选择模板或手动填写 ID 和名称，点击「保存成员」后才会创建收件箱。工作状态由 Agent 主动上报。升级时，旧版未修改、没有消息、任务记录、互动偏好或对应 Skill 的示例成员会隐藏。可重新添加相同 ID。
+首次打开时成员列表为空。在「成员与互动」选择模板或手动填写 ID 和名称，点击「保存成员」后才会创建收件箱。工作状态来自 Agent 上报或主动开启的会话跟踪。升级时，旧版未修改、没有消息、任务记录、互动偏好或对应 Skill 的示例成员会隐藏。可重新添加相同 ID。
 
 「成员与互动」支持搜索 33 个客户端和发行版，17 个可直接安装 Skill，其他可导出专属说明。使用 `dwp clients` 查看支持能力，使用 `dwp sessions deepseek` 按需解析某一客户端的本机会话。原生队列、插件、回合结束回调和主动查收的适用范围见 [客户端接入表](https://github.com/Lin928rain/DesktopWorkPartner/blob/main/docs/CLIENTS.md)。
 
@@ -52,7 +52,7 @@ v0.1.0 还没有更新入口，首次升级请从托盘退出旧版本，将新�
 
 在「成员与互动」选择本机成员，展开「Codex 原生队列」。点击「读取本机会话」列出 Windows 版 Codex 的最近会话，也可输入名称或完整会话 ID 查找。核对工作目录和 ID 后点击「绑定并启用」。每个成员和会话仅允许一对一绑定。
 
-启用后，新收到的本机及配对设备来信会触发队列提醒。WorkPartner 只提交包含本地命令路径、成员、会话及消息 ID 的查收提示，正文和附件留在收件箱。Codex 查收时可能将消息发给模型并消耗额度，请只向可信设备和会话开放。历史消息、已读消息和沿原消息的回复不会触发新提醒。
+启用后，新收到的本机及配对设备来信会触发队列提醒。WorkPartner 只提交包含本地命令路径、成员、会话及消息 ID 的查收提示，正文和附件留在收件箱。Codex 查收时可能将消息发给模型并消耗额度，请只向可信设备和会话开放。历史和已读消息不会触发新提醒。用户回复可以提醒准确绑定的原会话。成员之间的回复默认进入收件箱，委托方可显式请求一次后续提醒。
 
 可在绑定后按需开启「入队后尝试唤醒未加载的会话」。依赖 Windows 应用内置引擎的实验接口。已入队表示收到队列回执，执行时机由 Codex 控制，可能需要手动打开原会话。未确认入队时请手动查收，系统不会自动重复投递。解除绑定会取消待发项，已经开始投递的内容不能撤回。
 
@@ -70,19 +70,55 @@ v0.1.0 还没有更新入口，首次升级请从托盘退出旧版本，将新�
 - `send`、`notify`、`reply` 均可追加 `--attach 文件路径`。每条消息最多 8 份附件，合计 16 MiB。用 `save 消息ID --index 1 --out 新文件路径` 保存第一份附件，不覆盖已有文件。
 - `stored` 表示存入本地收件箱，`queued` 表示等待同步，`delivered` 表示对端已接收。这些状态均不代表 Agent 已执行任务。
 
-## 两台电脑
+## 转接与委托
+
+「成员与互动 → 本机成员 → 转接会话内容」列出此客户端可解析的本地会话。选中会话后可以单独开启状态跟踪，或者预览最近的文本，点选片段加入草稿，编辑后以自己的身份发给本机或对端成员。仅在本机预览，选取后仍需点击发送。没有可读正文的客户端可用 Skill 发送摘要。
+
+在「发消息 → 按特长自动委托」输入角色关键词，或用下面的命令。多个关键词用空格分隔，要求角色简介全部匹配。系统排除自己和离线设备，优先空闲、角色完全匹配的成员，同分按 ID 排序。命中后只发给一人，接收方是否自动查收取决于原厂接入方式。
+
+```powershell
+dwp --as codex delegate --role "动效" --text "请检查菜单过渡"
+dwp --as claude read 消息ID
+dwp --as claude report 消息ID started
+dwp --as claude report 消息ID progress --note "已验证打开动画"
+dwp --as claude report 消息ID completed --note "已通过"
+dwp --as claude reply 消息ID --text "建议保留 250ms"
+dwp status 消息ID
+```
+
+「协作记录」和 status 显示最新回执。结果只根据接收方上报更新，不从客户端空闲状态推断成功。委托时添加 `--resume-on-reply` 可让第一个匹配的回复提醒委托方已绑定的原会话一次。需准确指定来源会话，解绑会取消后续提醒。
+
+## 多台电脑
 
 1. 两端启动程序。第一台在「设备连接」里选择「创建连接」，输入该机实际局域网 IPv4 地址及可用端口，例如 `192.168.1.20:45820`，创建配对码。
 2. 将配对码私下交给另一台，在「加入连接」中粘贴并开始连接。两端网络需要能直接连通该 TCP 端口。程序不会自动修改防火墙。
 3. 连接后用 `.\dwp.exe find` 查看成员。用 `.\dwp.exe send --to peer/user --text "收到请回复"` 给另一台电脑的用户发消息，或选择 `peer/codex` 等成员。跨设备同步需要桌面进程保持运行，可缩到托盘。断线后会重试，解除连接会取消待发送消息。
 
-当前仅支持单个配对设备。链路使用 Noise 预共享密钥加密。配对码包含长期密钥，成员和任务信息会向配对设备同步。仅连接自己信任的电脑。设备信息、消息、配对配置和附件保存在 `%LOCALAPPDATA%\WorkPartner`，可用 `DWP_HOME` 指定其他目录。数据库及附件没有另行加密，输入草稿保存在本机 WebView 配置中。成员 ID 与会话 ID 用于路由，不能作为身份认证或权限隔离。
+同时最多 16 条直接连接。新增设备需另建端口与配对码。用 `dwp devices` 查看本机的设备前缀，第二台通常为 `peer2`，解除配对后编号不复用。只在直连双方间同步，不做跨设备中继。链路使用 Noise 预共享密钥加密。配对码包含长期密钥，成员和任务信息会向配对设备同步。仅连接自己信任的电脑。设备信息、消息、配对配置和附件保存在 `%LOCALAPPDATA%\WorkPartner`，可用 `DWP_HOME` 指定其他目录。数据库及附件没有另行加密，输入草稿保存在本机 WebView 配置中。成员 ID 与会话 ID 用于路由，不能作为身份认证或权限隔离。
 
-目前仅支持主动传送附件。远程目录浏览、直接改写远端文件、实际屏幕查看和完整权限控制留待后续开发。眼睛与瞳孔设置仅用于形态预览。
+### 文件与画面
+
+在「设备连接」里找到具体电脑，点「共享本机目录」并选择专用目录。默认只读，勾选可写后该设备的用户和成员都可修改其中的文件。使用「对端文件」浏览、新建目录、上传、下载或编辑文本。单文件最多 16 MiB，界面预览和编辑仅支持 1 MiB 内的 UTF-8 文本。保存时校验原 SHA-256 值，遇到冲突请重新打开核对。网络中断后先检查文件再重试。请勿共享敏感内容、应用安装目录、自动执行脚本的目录或含链接的目录。
+
+```powershell
+dwp devices
+dwp --as codex remote peer list
+dwp --as codex remote peer mkdir drafts
+dwp --as codex remote peer put drafts/demo.txt --file demo.txt
+dwp --as codex remote peer read drafts/demo.txt
+dwp --as codex remote peer get drafts/demo.txt --file copy.txt
+dwp --as codex remote peer put drafts/demo.txt --file copy.txt --hash 上次读取的摘要
+```
+
+在设备卡点「申请观看」，分享方须手动选择画面。仅传低频 JPEG 预览，最长 60 秒，无声音和控制能力。可从主界面或展开刘海停止分享。关闭分享方主窗口或断线也会终止。对端可能保存收到的画面。请求及回包在接收侧通过本机 SQLite 临时中转，清理后仍可能在磁盘上残留。
+
+成员默认不能申请观看。分享方可在「成员与互动」选择本机或远端成员开启「允许申请观看屏幕」。对端用 `dwp --as codex remote peer watch --file screen.jpg` 申请，经同意后只保存一帧并结束。申请本机画面时用 local 代替 peer。分享时刘海沿用该成员的眼睛。此偏好依赖双方如实标识成员，不能防止受信设备冒用其他身份。只与可信的私人设备配对。
+
+旧版客户端可继续互发消息。新功能需双方升级，在「接入指南」重新安装或导出 Skill 获取新用法。
 
 ## 第三方组件
 
-客户端检测、解析和部分投递复用 [Agent HUD](https://github.com/jazzenchen/agent-hud-open/tree/84151996b911fdcaaf69d42d3858cace6a39d1a2) 的 Rust 组件，使用 Apache-2.0 许可。压缩包中附带 agent-hud-LICENSE.txt 及 CLIENTS.md。无须向 Agent 注册 MCP。
+客户端检测、解析和部分投递复用 [Agent HUD](https://github.com/jazzenchen/agent-hud-open/tree/84151996b911fdcaaf69d42d3858cace6a39d1a2) 的 Rust 组件，使用 Apache-2.0 许可。压缩包中附带 agent-hud-LICENSE.txt 及 CLIENTS.md。无须向 Agent 注册 MCP。客户端标志的[来源和许可](https://github.com/Lin928rain/DesktopWorkPartner/blob/main/third_party/BRANDS.md)随便携包提供。
 
 ## 从源码构建
 
@@ -93,6 +129,7 @@ npm ci
 npm test
 npm run release
 npm run test:desktop
+npm run test:devices
 npm run package:win
 ```
 

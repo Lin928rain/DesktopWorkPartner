@@ -1,6 +1,8 @@
 pub mod clients;
+pub mod flow;
 pub mod link;
 pub mod shortcut;
+pub mod space;
 pub mod store;
 
 #[cfg(test)]

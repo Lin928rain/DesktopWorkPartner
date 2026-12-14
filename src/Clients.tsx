@@ -1,6 +1,14 @@
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { call, refresh, Snapshot, showError, Avatar } from "./shared";
+import {
+  device,
+  activities,
+  call,
+  refresh,
+  Snapshot,
+  showError,
+  Avatar,
+} from "./shared";
 import { Check, ChevronRight, Download, RefreshCw, Search } from "lucide-react";
 import "./clients.css";
 
@@ -89,7 +97,7 @@ export function ClientPicker({
             key={c.id}
             onClick={() => choose(c)}
           >
-            <Avatar id={c.member} />
+            <Avatar id={c.id} />
             <span>
               <strong>{c.name}</strong>
               <small>
@@ -184,7 +192,7 @@ export function ClientGuide({
   s: Snapshot;
   add: () => void;
 }) {
-  const members = s.agents.filter((a) => !a.id.startsWith("peer/"));
+  const members = s.agents.filter((a) => !a.id.includes("/"));
   const [id, set] = useState("");
   const member = members.find((a) => a.id === id) || members[0];
   const c = member && all.find((c) => c.id === clientOf(s, member.id, all));
@@ -225,16 +233,19 @@ export function ClientGuide({
       <div className="client-list">
         {all.map((c) => (
           <div key={c.id}>
-            <strong>
-              {c.detected && <Check />}
-              {c.name}
-            </strong>
-            <small>
-              {c.skill ? "Skill · " : ""}
-              {c.history ? "会话 · " : ""}
-              {routeNames[c.route]}
-              {c.route === "hook" && !c.auto ? "（手动）" : ""}
-            </small>
+            <Avatar id={c.id} />
+            <span className="grow">
+              <strong>
+                {c.detected && <Check />}
+                {c.name}
+              </strong>
+              <small>
+                {c.skill ? "Skill · " : ""}
+                {c.history ? "会话 · " : ""}
+                {routeNames[c.route]}
+                {c.route === "hook" && !c.auto ? "（手动）" : ""}
+              </small>
+            </span>
           </div>
         ))}
       </div>
@@ -285,6 +296,40 @@ export function Receiver({
       {c && (
         <>
           <SkillTools c={c} member={member} key={client} />
+          {c.history && (
+            <Transfer
+              key={member + "/" + c.id}
+              client={c.id}
+              member={member}
+              s={s}
+            />
+          )}
+          {(bound || s.tracking[member]) && (
+            <div className="row wrap">
+              <small className="grow">
+                {s.tracking[member]
+                  ? "跟踪中 · " +
+                    (activities[s.tracking[member].state] || "等待读取") +
+                    " · " +
+                    s.tracking[member].thread
+                  : "可定期读取此会话状态，仅同步状态给已配对设备"}
+              </small>
+              <button
+                className="soft"
+                onClick={() =>
+                  call("track", {
+                    client,
+                    member,
+                    thread: s.tracking[member] ? "" : bound?.thread,
+                  })
+                    .then(refresh)
+                    .catch(showError)
+                }
+              >
+                {s.tracking[member] ? "停止跟踪" : "跟踪会话"}
+              </button>
+            </div>
+          )}
           {client !== "codex" && (
             <Native
               c={c}
@@ -297,6 +342,189 @@ export function Receiver({
         </>
       )}
     </div>
+  );
+}
+type Excerpt = { role: string; text: string; truncated: boolean };
+function Transfer({
+  client,
+  member,
+  s,
+}: {
+  client: string;
+  member: string;
+  s: Snapshot;
+}) {
+  const [list, rows] = useState<Session[]>([]),
+    [selected, select] = useState(""),
+    [data, set] = useState<{
+      messages: Excerpt[];
+      tokens?: number;
+      model?: string;
+    }>(),
+    [draft, edit] = useState(""),
+    [dest, to] = useState(""),
+    [busy, wait] = useState(false),
+    [notice, say] = useState("");
+  async function run(job: () => Promise<void>) {
+    wait(true);
+    say("");
+    try {
+      await job();
+    } catch (e) {
+      say(String(e));
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <details className="transfer">
+      <summary>转接会话内容</summary>
+      <p>
+        在本机预览最近的对话，选取片段后可编辑。只会发送下方草稿，请先检查敏感内容。
+      </p>
+      <button
+        className="soft"
+        disabled={busy}
+        onClick={() =>
+          run(async () => {
+            const items = await request<Session[]>("sessions", client);
+            rows(items);
+            select("");
+            set(undefined);
+            if (!items.length) say("没有可读取的会话");
+          })
+        }
+      >
+        <RefreshCw />
+        列出会话
+      </button>
+      {list.length > 0 && (
+        <>
+          <select
+            aria-label="来源会话"
+            disabled={busy}
+            value={selected}
+            onChange={(e) => {
+              select(e.target.value);
+              set(undefined);
+            }}
+          >
+            <option value="">选择来源会话</option>
+            {list.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.title} · {t.id}
+              </option>
+            ))}
+          </select>
+          <div className="row wrap">
+            <button
+              disabled={busy || !selected}
+              className="soft"
+              onClick={() =>
+                run(async () => {
+                  set(await invoke("transcript", { client, thread: selected }));
+                })
+              }
+            >
+              预览最近片段
+            </button>
+            <button
+              disabled={busy || !selected}
+              onClick={() =>
+                run(async () => {
+                  await call("track", { client, member, thread: selected });
+                  refresh();
+                })
+              }
+            >
+              跟踪所选会话
+            </button>
+          </div>
+        </>
+      )}
+      {data && (
+        <>
+          <small>
+            {data.model}　
+            {typeof data.tokens === "number" ? data.tokens + " tokens" : ""}　
+            {data.messages.length ? "点击片段加入草稿" : "没有可读的对话正文"}
+          </small>
+          <div className="session-list">
+            {data.messages.map((m, i) => {
+              const part =
+                (m.role === "user" ? "用户" : "Agent") +
+                " · " +
+                m.text +
+                (m.truncated ? "…（已截断）" : "");
+              return (
+                <button
+                  key={i}
+                  disabled={busy}
+                  onClick={() => edit((v) => (v ? v + "\n\n" + part : part))}
+                >
+                  {part.slice(0, 125)}
+                  {part.length > 125 ? "…" : ""}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
+      {draft || data?.messages.length ? (
+        <>
+          <textarea
+            placeholder="转接草稿"
+            disabled={busy}
+            rows={6}
+            value={draft}
+            onChange={(e) => edit(e.target.value)}
+          />
+          <select
+            aria-label="转接给"
+            disabled={busy}
+            value={dest}
+            onChange={(e) => to(e.target.value)}
+          >
+            <option value="">选择收件人</option>
+            {s.agents
+              .filter((a) => a.id !== member)
+              .map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name} · {device(s, a.id)} · {a.id}
+                </option>
+              ))}
+            {s.peers
+              .filter((p) => p.id)
+              .map((p) => (
+                <option key={p.slot} value={p.slot + "/user"}>
+                  {p.name} · 对端用户
+                </option>
+              ))}
+          </select>
+          <button
+            className="primary"
+            disabled={busy || !draft.trim() || !dest}
+            onClick={() =>
+              run(async () => {
+                await call("send", {
+                  dest,
+                  text: draft,
+                  expected_peer: s.peers.find((p) =>
+                    dest.startsWith(p.slot + "/"),
+                  )?.id,
+                });
+                edit("");
+                say("已提交到收件箱，可在协作记录查看");
+                refresh();
+              })
+            }
+          >
+            以我的身份发送
+          </button>
+        </>
+      ) : null}
+      <small>{busy ? "处理中…" : notice}</small>
+    </details>
   );
 }
 function Native({
@@ -365,7 +593,7 @@ function Native({
       {canSend ? (
         <>
           <p>
-            只向选中会话投递查收提示，可能消耗模型额度。沿原消息的回复只进入收件箱。
+            只向选中会话投递查收提示，可能消耗模型额度。用户回复可提醒已绑定的原会话。
           </p>
           {c.route === "hook" && (
             <p>在回合结束时尝试接收。空闲时请用 Skill 主动查收。</p>
@@ -472,12 +700,20 @@ function Native({
               <div className="session-list">
                 {shown?.map((t) => (
                   <button
-                    disabled={!canSend}
                     key={t.id}
                     className={t.id === id ? "active" : ""}
-                    onClick={() => choose(t.id)}
+                    onClick={() =>
+                      canSend
+                        ? choose(t.id)
+                        : call("track", { member, client: c.id, thread: t.id })
+                            .then(refresh)
+                            .catch(showError)
+                    }
                   >
-                    <strong>{t.title || "未命名会话"}</strong>
+                    <strong>
+                      {canSend ? "" : "跟踪 · "}
+                      {t.title || "未命名会话"}
+                    </strong>
                     <small>
                       {t.live
                         ? "插件在线 · "

@@ -31,6 +31,10 @@ pub fn root_dir() -> PathBuf {
 }
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Agent {
+    #[serde(default)]
+    pub client: Option<String>,
+    #[serde(default)]
+    pub activity: String,
     pub id: String,
     pub name: String,
     pub role: String,
@@ -78,7 +82,7 @@ pub struct Store {
     pub db: Connection,
     pub root: PathBuf,
 }
-fn valid(id: &str) -> bool {
+pub(crate) fn valid(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id
@@ -97,6 +101,11 @@ impl Store {
   CREATE TABLE IF NOT EXISTS unused_presets(id TEXT PRIMARY KEY);
   CREATE VIEW IF NOT EXISTS active_agents AS SELECT * FROM agents WHERE id NOT IN (SELECT id FROM unused_presets);
   CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, sender TEXT,dest TEXT,body TEXT,state TEXT,seen INTEGER DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS continuations(parent TEXT PRIMARY KEY,thread TEXT);
+  CREATE TABLE IF NOT EXISTS reports(message TEXT PRIMARY KEY,stage TEXT NOT NULL,note TEXT NOT NULL,changed INTEGER NOT NULL,sync TEXT);
+  CREATE INDEX IF NOT EXISTS reports_activity ON reports(stage,changed);
+  CREATE TABLE IF NOT EXISTS tracking(member TEXT PRIMARY KEY, client TEXT, thread TEXT, activity TEXT,checked INTEGER);
+  CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, slot TEXT,device TEXT,body TEXT,expires INTEGER,answer TEXT);
   CREATE TABLE IF NOT EXISTS member_clients(member TEXT PRIMARY KEY,client TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS codex_bindings(member TEXT PRIMARY KEY,thread TEXT NOT NULL UNIQUE);
   CREATE TABLE IF NOT EXISTS codex_jobs(message TEXT PRIMARY KEY,member TEXT NOT NULL,thread TEXT NOT NULL,status TEXT NOT NULL);
@@ -105,6 +114,8 @@ impl Store {
   CREATE INDEX IF NOT EXISTS inbox ON messages(dest,seen);
   CREATE INDEX IF NOT EXISTS queued ON messages(state);")?;
         db.execute("INSERT OR IGNORE INTO config VALUES('device',?1)", [uid()])?;
+        db.execute("INSERT OR IGNORE INTO config SELECT 'peer_agents',v FROM config WHERE k='remote_agents'",[])?;
+        db.execute("DELETE FROM config WHERE k='remote_agents'", [])?;
         // Older versions created these rows on every open. Hide only untouched
         // examples, preserving their rows and all history for manual reactivation.
         let tx = db.unchecked_transaction()?;
@@ -145,6 +156,12 @@ impl Store {
             root: root.to_owned(),
         })
     }
+    pub(crate) fn write_tx(&self) -> Result<rusqlite::Transaction<'_>> {
+        Ok(rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?)
+    }
     pub fn local() -> Result<Self> {
         Self::open(&root_dir())
     }
@@ -167,11 +184,18 @@ impl Store {
             .unwrap_or("本机".into())
     }
     pub fn agents(&self) -> Result<Vec<Agent>> {
+        self.list_agents(false)
+    }
+    pub(crate) fn list_agents(&self, broadcast: bool) -> Result<Vec<Agent>> {
         let mut st = self
             .db
-            .prepare("SELECT id,name,role,task,updated FROM agents WHERE id IN (SELECT id FROM active_agents) ORDER BY rowid")?;
-        let rows = st.query_map([], |r| {
+            .prepare("SELECT id,name,role,
+              CASE WHEN updated>?1 AND task!='' THEN task ELSE COALESCE((SELECT CASE WHEN ?3 OR note='' THEN '正在处理委托' ELSE note END FROM reports JOIN messages m ON m.id=message WHERE dest=agents.id AND stage IN ('started','progress') AND changed>?1 ORDER BY changed DESC LIMIT 1),'') END,
+              MAX(updated,coalesce((SELECT max(changed) FROM reports JOIN messages m ON m.id=message WHERE dest=agents.id AND stage IN ('started','progress') AND changed>?1),0)),(SELECT client FROM member_clients WHERE member=id),(SELECT activity FROM tracking WHERE member=id AND checked>?2) FROM agents WHERE id IN (SELECT id FROM active_agents) ORDER BY rowid")?;
+        let rows = st.query_map(params![now() - 3600000, now() - 75000, broadcast], |r| {
             Ok(Agent {
+                client: r.get(5)?,
+                activity: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
                 id: r.get(0)?,
                 name: r.get(1)?,
                 role: r.get(2)?,
@@ -183,12 +207,14 @@ impl Store {
     }
     pub fn directory(&self) -> Result<Vec<Agent>> {
         let mut all = self.agents()?;
-        if let Some(s) = self.get("remote_agents")? {
-            let remote: Vec<Agent> = serde_json::from_str(&s)?;
-            all.extend(remote.into_iter().map(|mut a| {
-                a.id = format!("peer/{}", a.id);
-                a
-            }))
+        for slot in self.slots()? {
+            if let Some(s) = self.get(&format!("{slot}_agents"))? {
+                let remote: Vec<Agent> = serde_json::from_str(&s)?;
+                all.extend(remote.into_iter().map(|mut a| {
+                    a.id = format!("{slot}/{}", a.id);
+                    a
+                }))
+            }
         }
         Ok(all)
     }
@@ -201,7 +227,7 @@ impl Store {
             !name.trim().is_empty() && name.len() <= 100 && role.len() < 1024,
             "请填写有效名称与简介"
         );
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         tx.execute("INSERT INTO agents(id,name,role) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,role=excluded.role",params![id,name.trim(),role])?;
         tx.execute("DELETE FROM unused_presets WHERE id=?", [id])?;
         tx.commit()?;
@@ -261,6 +287,9 @@ impl Store {
         Ok(bytes)
     }
     pub fn send(&self, s: Send) -> Result<Message> {
+        self.send_with_resume(s, false)
+    }
+    pub fn send_with_resume(&self, s: Send, resume: bool) -> Result<Message> {
         ensure!(s.kind <= 4, "提醒类型无效");
         ensure!(
             s.session
@@ -282,13 +311,10 @@ impl Store {
         let mut topic = id.clone();
         let mut target = None;
         let mut dest = s.dest;
-        let peer_id = self.get("peer_id")?;
+        let mut original_peer = None;
         if let Some(parent) = &s.parent {
             let original = self.message(parent)?;
-            ensure!(
-                original.peer_id.is_none() || original.peer_id == peer_id,
-                "原设备已解除配对，不能改投新设备"
-            );
+            original_peer = original.peer_id;
             ensure!(original.dest == s.sender, "只能回复发给本成员的消息");
             if let Some(bound) = &original.target_session {
                 ensure!(Some(bound) == s.session.as_ref(), "原消息绑定了其他会话")
@@ -297,15 +323,25 @@ impl Store {
             topic = original.topic;
             target = original.source_session;
         }
-        let remote = dest.starts_with("peer/");
+        let remote = dest.contains('/');
+        let slot = dest.split('/').next().unwrap_or_default().to_owned();
+        let peer_id = if remote {
+            self.peer(&slot, "id")?
+        } else {
+            None
+        };
+        ensure!(
+            original_peer.is_none() || original_peer == peer_id,
+            "原设备已解除配对，不能改投新设备"
+        );
         if remote {
             ensure!(
                 s.expected_peer.is_none() || s.expected_peer == peer_id,
                 "收件设备已变更，请重新选择"
             );
-            ensure!(self.get("peer_id")?.is_some(), "设备尚未连接");
+            ensure!(peer_id.is_some(), "设备尚未连接");
             ensure!(
-                dest == "peer/user" || self.directory()?.iter().any(|a| a.id == dest),
+                dest == format!("{slot}/user") || self.directory()?.iter().any(|a| a.id == dest),
                 "对端没有此成员"
             );
         } else {
@@ -335,8 +371,11 @@ impl Store {
                 )?,
             )
         }
-        let tx = self.db.unchecked_transaction()?;
-        ensure!(!remote || self.get("peer_id")? == peer_id, "收件设备已变更");
+        let tx = self.write_tx()?;
+        ensure!(
+            !remote || self.peer(&slot, "id")? == peer_id,
+            "收件设备已变更"
+        );
         let m = Message {
             kind: if !files.is_empty() && s.kind == 0 {
                 2
@@ -358,6 +397,29 @@ impl Store {
             seen: false,
         };
         self.insert(&m)?;
+        if resume {
+            let thread = m
+                .source_session
+                .as_deref()
+                .context("继续一次需要指定原会话")?;
+            ensure!(
+                m.parent.is_none()
+                    && m.sender != "user"
+                    && m.dest != "user"
+                    && !m.dest.ends_with("/user"),
+                "只能用于成员之间的首次委托"
+            );
+            ensure!(tx.execute("INSERT INTO continuations SELECT ?1,thread FROM codex_bindings WHERE member=?2 AND (thread=?3 OR substr(thread,instr(thread,'/')+1)=?3)",params![m.id,m.sender,thread])?==1,"请先绑定准确的原厂会话");
+        }
+        if let Some(parent) = &m.parent {
+            self.stage(
+                parent,
+                &m.sender,
+                m.source_session.as_deref(),
+                "replied",
+                "",
+            )?;
+        }
         tx.commit()?;
         Ok(m)
     }
@@ -367,7 +429,25 @@ impl Store {
             params![m.id, m.sender, m.dest, serde_json::to_string(m)?, m.state],
         )? == 1;
         // The message and job share the sender or LAN receiver's transaction.
-        // Never wake a model recursively for automatic replies.
+        // One continuation per explicit request, matched against our own outbound
+        // envelope. Never use a peer-supplied thread or topic as proof of origin.
+        if inserted && m.state == "stored" {
+            if let (Some(parent), Some(target)) = (&m.parent, &m.target_session) {
+                if let Ok(original) = self.message(parent) {
+                    if original.sender == m.dest
+                        && original.dest == m.sender
+                        && original.source_session.as_ref() == Some(target)
+                        && original.topic == m.topic
+                        && original.peer_id == m.peer_id
+                    {
+                        let human = m.sender == "user" || m.sender.ends_with("/user");
+                        if human||self.db.execute("DELETE FROM continuations WHERE parent=?1 AND thread IN (SELECT thread FROM codex_bindings WHERE member=?2)",params![parent,m.dest])?==1{
+                            self.db.execute("INSERT OR IGNORE INTO codex_jobs SELECT ?1,member,thread,'pending' FROM codex_bindings WHERE member=?2 AND (thread=?3 OR substr(thread,instr(thread,'/')+1)=?3)",params![m.id,m.dest,target])?;
+                        }
+                    }
+                }
+            }
+        }
         if inserted && m.parent.is_none() && m.state == "stored" && m.target_session.is_none() {
             self.db.execute("INSERT OR IGNORE INTO codex_jobs SELECT ?1,member,thread,'pending' FROM codex_bindings WHERE member=?2",params![m.id,m.dest])?;
         }
@@ -379,12 +459,13 @@ impl Store {
             "请选择本机成员"
         );
         ensure!(id.is_empty() || crate::clients::supported(id), "未知客户端");
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         ensure!(
             !tx.prepare("SELECT 1 FROM codex_bindings WHERE member=?")?
                 .exists([member])?,
             "请先解除原会话绑定"
         );
+        tx.execute("DELETE FROM tracking WHERE member=?", [member])?;
         tx.execute(
             "INSERT OR REPLACE INTO member_clients VALUES(?,?)",
             [member, id],
@@ -405,7 +486,7 @@ impl Store {
     }
     pub fn codex_wake(&self, member: &str, thread: &str, enabled: bool) -> Result<()> {
         crate::clients::destination("codex", thread)?;
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         ensure!(
             tx.prepare("SELECT 1 FROM codex_bindings WHERE member=? AND thread=?")?
                 .exists([member, thread])?,
@@ -423,8 +504,10 @@ impl Store {
             member != "user" && valid(member) && self.known(member)?,
             "请选择本机成员"
         );
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         if thread.is_empty() {
+            tx.execute("DELETE FROM tracking WHERE member=?", [member])?;
+            tx.execute("DELETE FROM continuations WHERE thread IN (SELECT thread FROM codex_bindings WHERE member=?)",[member])?;
             tx.execute("DELETE FROM codex_bindings WHERE member=?", [member])?;
             tx.execute("DELETE FROM config WHERE k=?", [format!("wake:{member}")])?;
             tx.execute(
@@ -505,23 +588,16 @@ impl Store {
         self.query("WHERE dest=? AND (?=0 OR seen=0) AND (json_extract(body,'$.target_session') IS NULL OR json_extract(body,'$.target_session')=?) ORDER BY rowid DESC LIMIT ?",params![id,unread,session,limit.min(100) as i64])
     }
     pub fn mark(&self, id: &str, who: &str, session: Option<&str>) -> Result<()> {
-        let m = self.message(id)?;
-        ensure!(
-            m.dest == who
-                && m.target_session
-                    .as_deref()
-                    .is_none_or(|s| Some(s) == session),
-            "不属于当前收件箱"
-        );
-        self.db
-            .execute("UPDATE messages SET seen=1 WHERE id=?", [id])?;
+        let tx = self.write_tx()?;
+        self.stage(id, who, session, "read", "")?;
+        tx.commit()?;
         Ok(())
     }
     pub fn snapshot(&self) -> Result<Value> {
         let prefs: Value =
             serde_json::from_str(&self.get("prefs")?.unwrap_or_else(|| "{}".into()))?;
         Ok(
-            json!({"profiles":self.client_profiles()?,"codex":self.codex_bindings()?,"agents":self.directory()?,"name":self.name(),"device":self.device()?,"prefs":prefs,
+            json!({"peers":self.peers()?,"reports":self.reports()?,"tracking":self.tracking()?,"screen":crate::space::screen_status(self)?,"profiles":self.client_profiles()?,"codex":self.codex_bindings()?,"agents":self.directory()?,"name":self.name(),"device":self.device()?,"prefs":prefs,
    "messages":self.query("ORDER BY rowid DESC LIMIT 150",[])?,
    "inbox":self.inbox("user",None,false,30)?,
    "peer":self.get("peer_name")?,"peer_id":self.get("peer_id")?,"last":self.get("peer_last")?.and_then(|s|s.parse::<i64>().ok()),
@@ -530,10 +606,16 @@ impl Store {
         )
     }
     pub fn set_pref(&self, k: &str, value: Value) -> Result<()> {
-        if !valid(k) {
+        if !valid(k)
+            && !k.strip_prefix("features-").is_some_and(valid)
+            && !k.strip_prefix("features-").is_some_and(|v| {
+                v.split_once('/')
+                    .is_some_and(|(slot, id)| valid(slot) && valid(id))
+            })
+        {
             bail!("设置名无效")
         }
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let mut prefs: Value =
             serde_json::from_str(&self.get("prefs")?.unwrap_or_else(|| "{}".into()))?;
         prefs[k] = value;

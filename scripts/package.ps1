@@ -12,6 +12,9 @@ $files = [ordered]@{
   'dwp.exe' = 'src-tauri/target/release/dwp.exe'
   'README.md' = 'README.md'
   'CLIENTS.md' = 'docs/CLIENTS.md'
+  'LobeIcons-LICENSE.txt' = 'third_party/LobeIcons-LICENSE.txt'
+  'THIRD_PARTY_NOTICES.txt' = 'third_party/THIRD_PARTY_NOTICES.txt'
+  'BRANDS.md' = 'third_party/BRANDS.md'
   'agent-hud-LICENSE.txt' = 'third_party/agent-hud-LICENSE.txt'
   'skills/workpartner/SKILL.md' = 'skills/workpartner/SKILL.md'
 }

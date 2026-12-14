@@ -492,6 +492,43 @@ header small {
   color: var(--strong);
   border-radius: 13px;
 }
+.avatar.brand {
+  background: light-dark(#f6f7f9, #262c31);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 10%, transparent);
+  color: var(--fg);
+}
+.avatar.brand img,
+.avatar.brand i {
+  width: 64%;
+  height: 64%;
+  object-fit: contain;
+  mask: center / contain no-repeat;
+  grid-area: 1 / 1;
+}
+.avatar.brand i {
+  background: currentColor;
+}
+.avatar.brand .night {
+  display: none;
+}
+[data-theme="dark"] .avatar.brand .night {
+  display: block;
+}
+[data-theme="dark"] .avatar.brand .day {
+  display: none;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .avatar.brand .night {
+    display: block;
+  }
+  :root:not([data-theme="light"]) .avatar.brand .day {
+    display: none;
+  }
+}
+.avatar.brand[data-brand="omp"] img,
+.avatar.brand[data-brand="droid"] img {
+  border-radius: 24%;
+}
 .avatar svg {
   width: 21px;
   height: 21px;
@@ -851,21 +888,21 @@ header small {
   top: 50%;
   transform: translate(-50%, -50%) rotate(90deg) translateY(50%);
 }
-.codex-binding {
+:is(.codex-binding, .transfer) {
   border-block: 1px solid var(--line);
   margin-top: 20px;
   padding: 14px 0;
   overflow-wrap: anywhere;
 }
-.codex-binding summary {
+:is(.codex-binding, .transfer) summary {
   cursor: pointer;
   font-weight: 600;
   color: var(--strong);
 }
-.codex-binding .row input {
+:is(.codex-binding, .transfer) .row input {
   width: 160px;
 }
-.codex-binding select {
+:is(.codex-binding, .transfer) select {
   max-width: 100%;
 }
 .sign {

@@ -121,6 +121,18 @@ pub fn live(root: &Path, client: &str) -> HashSet<String> {
     }
 }
 pub fn sessions(client: &str) -> Result<Value> {
+    inspect(client, None)
+}
+pub fn inspect(client: &str, selected: Option<&str>) -> Result<Value> {
+    let mut core = index(client)?;
+    read_index(client, &channel_root(), selected, core.as_mut())
+}
+pub(crate) struct Index {
+    core: AgentHudCore,
+    // Dropped after the database connection.
+    _temp: tempfile::TempDir,
+}
+pub(crate) fn index(client: &str) -> Result<Option<Index>> {
     ensure!(supported(client), "未知客户端");
     let mut roots = vec![];
     let mut places = vec![];
@@ -141,24 +153,33 @@ pub fn sessions(client: &str) -> Result<Value> {
             bases = host.claude_desktop_bases()
         }
     }
-    read_sessions(client, roots, places, bases, &channel_root())
+    create_index(roots, places, bases)
 }
-fn read_sessions(
-    client: &str,
+fn create_index(
     roots: Vec<SourceRoot>,
     places: Vec<(PathBuf, &'static str)>,
     bases: Vec<PathBuf>,
+) -> Result<Option<Index>> {
+    if roots.is_empty() && places.is_empty() && bases.is_empty() {
+        return Ok(None);
+    }
+    let temp = tempfile::tempdir()?;
+    let mut core = AgentHudCore::new(roots, temp.path().to_owned());
+    core.set_platform("windows");
+    core.set_own_list_places(places);
+    core.set_claude_desktop_bases(bases);
+    Ok(Some(Index { core, _temp: temp }))
+}
+pub(crate) fn read_index(
+    client: &str,
     data: &Path,
+    selected: Option<&str>,
+    index: Option<&mut Index>,
 ) -> Result<Value> {
     let mut loaded = live(data, client);
     let mut rows = Vec::new();
-    if !roots.is_empty() || !places.is_empty() || !bases.is_empty() {
-        // The upstream parser builds a local index. Destroy it on return.
-        let temp = tempfile::tempdir()?;
-        let mut core = AgentHudCore::new(roots, temp.path().to_owned());
-        core.set_platform("windows");
-        core.set_own_list_places(places);
-        core.set_claude_desktop_bases(bases);
+    if let Some(index) = index {
+        let core = &mut index.core;
         core.request("snapshot", json!({}))
             .map_err(anyhow::Error::msg)?;
         let list = core
@@ -175,10 +196,42 @@ fn read_sessions(
                 continue;
             };
             let id = raw.strip_prefix(&format!("{client}:")).unwrap_or(raw);
+            if let Some(selected) = selected {
+                if id != selected {
+                    continue;
+                }
+                let detail = core
+                    .request(
+                        "session_detail",
+                        json!({"id":raw,"messageTail":true,"messageLimit":100}),
+                    )
+                    .map_err(anyhow::Error::msg)?;
+                ensure!(
+                    detail["session"]["source"] == client && detail["session"]["id"] == raw,
+                    "会话已变更"
+                );
+                let mut excerpts = vec![];
+                for msg in detail["messages"].as_array().into_iter().flatten() {
+                    if !matches!(msg["role"].as_str(), Some("user" | "assistant"))
+                        || !msg["toolCall"].is_null()
+                        || !msg["toolCallId"].is_null()
+                    {
+                        continue;
+                    }
+                    let Some(text) = msg["text"].as_str().filter(|v| !v.trim().is_empty()) else {
+                        continue;
+                    };
+                    excerpts.push(json!({"role":msg["role"],"text":text.chars().take(12000).collect::<String>(),"truncated":text.chars().count()>12000}));
+                }
+                return Ok(
+                    json!({"messages":excerpts,"tokens":detail["session"]["tokens"],"model":detail["session"]["model"]}),
+                );
+            }
             let active = loaded.remove(id);
             rows.push(json!({"id":id,"title":row["title"].as_str().unwrap_or("").chars().take(120).collect::<String>(),"cwd":row["cwd"],"state":row["state"],"live":active}));
         }
     }
+    ensure!(selected.is_none(), "未找到本地会话正文，请重新读取列表");
     // Completion-only clients (e.g. TRAE) may not have a transcript on disk.
     if route(client) == "hook" {
         let mut events = Vec::new();
@@ -248,18 +301,20 @@ mod tests {
             .join(format!("rollout-2026-10-19T00-00-00-{id}.jsonl"));
         let meta = json!({"timestamp":"2026-10-19T00:00:00Z","type":"session_meta","payload":{"id":id,"timestamp":"2026-10-19T00:00:00Z","cwd":"/w","source":"cli","originator":"codex_cli_rs"}});
         let task = json!({"timestamp":"2026-10-19T00:01:00Z","type":"event_msg","payload":{"type":"user_message","message":"hello"}});
-        std::fs::write(&file, format!("{meta}\n{task}\n"))?;
-        let rows = read_sessions(
-            "codex",
+        let body = json!({"type":"response_item","timestamp":"2026-10-19T00:01:01Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}});
+        std::fs::write(&file, format!("{meta}\n{task}\n{body}\n"))?;
+        let mut index = create_index(
             vec![SourceRoot {
                 provider: "codex",
                 path: temp.path().into(),
             }],
             vec![],
             vec![],
-            temp.path(),
         )?;
+        let rows = read_index("codex", temp.path(), None, index.as_mut())?;
         assert_eq!(rows[0]["id"], id, "{rows}");
+        let detail = read_index("codex", temp.path(), Some(&id), index.as_mut())?;
+        assert_eq!(detail["messages"][0]["text"], "hello", "{detail}");
         Ok(())
     }
 }

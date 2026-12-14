@@ -1,6 +1,6 @@
 {
   "name": "desktop-work-partner",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,6 +9,7 @@
     "tauri": "tauri",
     "test": "cargo test --manifest-path src-tauri/Cargo.toml",
     "test:desktop": "node tests/desktop.mjs",
+    "test:devices": "node tests/devices.mjs",
     "test:codex": "node tests/codex-probe.mjs",
     "desktop": "tauri dev",
     "package:win": "powershell.exe -NoProfile -File scripts/package.ps1",

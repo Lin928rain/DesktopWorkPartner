@@ -3,15 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   ArrowUp,
-  Asterisk,
   Bot,
   Download,
   FileText,
-  Fish,
-  Hexagon,
   ImagePlus,
   Paperclip,
-  Triangle,
   X,
 } from "lucide-react";
 
@@ -21,6 +17,8 @@ export interface Agent {
   role: string;
   task: string;
   updated: number;
+  client?: string;
+  activity?: string;
 }
 export interface Msg {
   kind: number;
@@ -37,7 +35,31 @@ export interface Msg {
   seen: boolean;
   files: { name: string; size: number; hash: string }[];
 }
+export interface Peer {
+  slot: string;
+  id: string | null;
+  name: string | null;
+  mode: string;
+  addr: string;
+  last: number | null;
+  error: string | null;
+  share: string | null;
+  write: boolean;
+  version: string | null;
+}
 export interface Snapshot {
+  peers: Peer[];
+  screen: {
+    id: string;
+    actor: string;
+    active: boolean;
+    expires: number;
+  } | null;
+  tracking: Record<
+    string,
+    { client: string; thread: string; state: string; checked: number }
+  >;
+  reports: Record<string, { stage: string; note: string; changed: number }>;
   profiles: Record<string, string>;
   codex: Record<
     string,
@@ -93,22 +115,37 @@ export function refresh() {
 }
 export const save = (id: string, index = 0) =>
   invoke("export_file", { id, index }).catch(showError);
-export const connected = (s: Snapshot) => s.last && Date.now() - s.last < 8000;
+export const online = (p?: Peer) => !!p?.last && Date.now() - p.last < 8000;
+export const connected = (s: Snapshot) => s.peers.some(online);
+export const remote = (id: string) => id.includes("/");
+export const paired = (s: Snapshot, id: string) =>
+  s.peers.find((p) => p.slot === id.split("/")[0]);
+export const activities: Record<string, string> = {
+  running: "会话执行中",
+  waiting: "等待确认",
+  idle: "会话空闲",
+  connected: "插件在线",
+  unknown: "状态未知",
+  missing: "暂未读取到会话",
+};
+export const taskTitle = (a: Agent) =>
+  a.task && Date.now() - a.updated < 3600000
+    ? a.task
+    : activities[a.activity || ""] || "";
 export const running = (a: Agent, s: Snapshot) =>
   !!(
-    a.task &&
-    Date.now() - a.updated < 3600000 &&
-    (!a.id.startsWith("peer/") || connected(s))
+    ((a.task && Date.now() - a.updated < 3600000) ||
+      ["waiting", "running"].includes(a.activity || "")) &&
+    (!remote(a.id) || online(paired(s, a.id)))
   );
-export const remote = (id: string) => id.startsWith("peer/");
 export const label = (s: Snapshot, id: string) =>
   id === "user"
     ? "我"
-    : id === "peer/user"
+    : id.endsWith("/user")
       ? "对端用户"
       : s.agents.find((a) => a.id === id)?.name || id;
 export const device = (s: Snapshot, id: string) =>
-  remote(id) ? s.peer || "远程设备" : "本机";
+  remote(id) ? paired(s, id)?.name || id.split("/")[0] : "本机";
 export const time = (t: number) =>
   new Date(t).toLocaleString("zh-CN", {
     month: "2-digit",
@@ -167,21 +204,59 @@ export function useData() {
   }, []);
   return { s, err };
 }
-export function Avatar({ id }: { id: string }) {
-  const who = id.replace("peer/", "");
-  const [Icon, color] =
-    who === "codex"
-      ? ([Hexagon, "green"] as const)
-      : who === "claude"
-        ? ([Asterisk, "orange"] as const)
-        : who === "agy"
-          ? ([Triangle, "blue"] as const)
-          : who === "dsh"
-            ? ([Fish, "aqua"] as const)
-            : ([Bot, "purple"] as const);
+const logos = import.meta.glob<string>("./brands/*.png", {
+  eager: true,
+  query: "?url",
+  import: "default",
+});
+const alias = new Map(
+  Object.entries({
+    agy: "antigravity",
+    dsh: "deepseek",
+    "trae-cn": "trae",
+    "codebuddy-cn": "codebuddy",
+    "qoder-work": "qoder",
+    "qoder-cn": "qoder",
+    "grok-cli": "grok",
+    "minimax-code": "minimax",
+    kilo: "kilocode",
+    mimocode: "xiaomimimo",
+  }),
+);
+const monochrome = new Set(
+  "cursor kimi grok pi copilot hermes zcode kilocode xiaomimimo cline roo-code goose trae".split(
+    " ",
+  ),
+);
+export function Avatar({ id, s }: { id: string; s?: Snapshot }) {
+  const provider =
+    s?.agents.find((a) => a.id === id)?.client ?? id.split("/").pop()!;
+  const brand = alias.get(provider) ?? provider;
+  const url = logos["./brands/" + brand + ".png"];
+  if (!url)
+    return (
+      <span className="avatar purple">
+        <Bot />
+      </span>
+    );
+  const dark = logos["./brands/" + brand + "-dark.png"];
   return (
-    <span className={"avatar " + color}>
-      <Icon />
+    <span className="avatar brand" data-brand={brand} aria-hidden="true">
+      {monochrome.has(brand) ? (
+        <i style={{ maskImage: "url(" + url + ")" }} />
+      ) : (
+        <>
+          <img
+            className={dark ? "day" : ""}
+            src={url}
+            draggable={false}
+            alt=""
+          />
+          {dark && (
+            <img className="night" src={dark} draggable={false} alt="" />
+          )}
+        </>
+      )}
     </span>
   );
 }
@@ -208,7 +283,7 @@ export function Compose({
 }) {
   const m = target.message,
     id = target.agent;
-  const [peer] = useState(s.peer_id);
+  const [peer] = useState(paired(s, id)?.id);
   const key =
     "draft." +
     s.device +

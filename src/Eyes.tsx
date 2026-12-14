@@ -53,7 +53,12 @@ export function initialLook(s: Snapshot, id: string): Look {
   return [eye, eye];
 }
 export function eyeKey(s: Snapshot, id: string) {
-  return JSON.stringify([id.startsWith("peer/") ? s.peer_id : s.device, id]);
+  return JSON.stringify([
+    id.includes("/")
+      ? s.peers.find((p) => p.slot === id.split("/")[0])?.id
+      : s.device,
+    id,
+  ]);
 }
 function layer(l: Layer, part: number, right: boolean) {
   const cat = part === 0 && l.shape === 2 && !l.image;

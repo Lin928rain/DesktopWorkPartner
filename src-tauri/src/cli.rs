@@ -1,5 +1,7 @@
 use anyhow::{ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use clap::{Parser, Subcommand};
+use desktop_work_partner::space;
 use desktop_work_partner::store::{Send, Store};
 use serde_json::json;
 use std::path::PathBuf;
@@ -32,6 +34,37 @@ enum Action {
         name: String,
         #[arg(long, default_value = "")]
         role: String,
+    },
+    Devices,
+    /// Assign by role. Prefer idle members and exclude the sender.
+    Delegate {
+        #[arg(long)]
+        resume_on_reply: bool,
+        #[arg(long)]
+        role: String,
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        attach: Vec<PathBuf>,
+    },
+    Report {
+        id: String,
+        #[arg(value_parser=["started","progress","completed","failed"])]
+        stage: String,
+        #[arg(long, default_value = "")]
+        note: String,
+    },
+    /// Read or change a paired device's explicitly shared directory.
+    Remote {
+        slot: String,
+        #[arg(value_parser=["list","read","get","put","mkdir","watch"])]
+        operation: String,
+        #[arg(default_value = "")]
+        path: String,
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        hash: Option<String>,
     },
     Send {
         #[arg(long)]
@@ -108,7 +141,12 @@ fn main() -> Result<()> {
     let s = Store::local()?;
     let actor = args.actor;
     let session = args.session.or_else(|| {
-        if actor == "codex" {
+        if actor == "codex"
+            || s.agents().is_ok_and(|list| {
+                list.iter()
+                    .any(|a| a.id == actor && a.client.as_deref() == Some("codex"))
+            })
+        {
             std::env::var("CODEX_THREAD_ID").ok()
         } else {
             None
@@ -124,21 +162,102 @@ fn main() -> Result<()> {
         },
         _ => 0,
     };
+    let resume = matches!(
+        &args.action,
+        Action::Delegate {
+            resume_on_reply: true,
+            ..
+        }
+    );
     let post =
         |dest: String, text: String, paths: Vec<PathBuf>, parent: Option<String>| -> Result<_> {
-            let m = s.send(Send {
-                kind,
-                sender: actor.clone(),
-                expected_peer: None,
-                dest,
-                text,
-                session: session.clone(),
-                parent,
-                paths,
-            })?;
+            let m = s.send_with_resume(
+                Send {
+                    kind,
+                    sender: actor.clone(),
+                    expected_peer: None,
+                    dest,
+                    text,
+                    session: session.clone(),
+                    parent,
+                    paths,
+                },
+                resume,
+            )?;
             Ok(json!({"id":m.id,"to":m.dest,"state":m.state,"topic":m.topic}))
         };
     let result = match args.action {
+        Action::Devices => json!(s.peers()?),
+        Action::Delegate {
+            role, text, attach, ..
+        } => post(s.delegate(&actor, &role)?, text, attach, None)?,
+        Action::Report { id, stage, note } => {
+            s.progress(&id, &actor, session.as_deref(), &stage, &note)?;
+            s.report(&id)?
+        }
+        Action::Remote {
+            slot,
+            operation,
+            path,
+            file,
+            hash,
+        } => {
+            let ask = |v| space::request(&s, &slot, &actor, v);
+            let save = |bytes: Vec<u8>| -> Result<_> {
+                let path = file.as_ref().context("请使用 --file 指定一个新文件")?;
+                let mut f = std::fs::File::create_new(path)?;
+                std::io::Write::write_all(&mut f, &bytes)?;
+                Ok(json!({"saved":path,"bytes":bytes.len()}))
+            };
+            match operation.as_str() {
+                "watch" => {
+                    ensure!(
+                        file.as_ref().is_some_and(|p| !p.exists()),
+                        "请用 --file 指定新的 JPEG 文件"
+                    );
+                    let id = ask(json!({"op":"watch"}))?["id"].clone();
+                    let frame = (|| -> Result<_> {
+                        loop {
+                            let frame = ask(json!({"op":"frame","id":id}))?;
+                            if let Some(data) = frame["image"].as_str() {
+                                break save(
+                                    B64.decode(
+                                        data.strip_prefix("data:image/jpeg;base64,")
+                                            .context("格式错误")?,
+                                    )?,
+                                );
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(500));
+                        }
+                    })();
+                    let _ = ask(json!({"op":"stop","id":id}));
+                    frame?
+                }
+                "put" => {
+                    let f = file.context("请用 --file 指定上传文件")?;
+                    ensure!(
+                        f.is_file()
+                            && f.metadata()?.len() <= desktop_work_partner::store::MAX_BYTES as u64,
+                        "文件超过限制"
+                    );
+                    ask(
+                        json!({"op":"write","path":path,"data":B64.encode(std::fs::read(f)?),"hash":hash}),
+                    )?
+                }
+                "read" | "get" => {
+                    let v = ask(json!({"op":"read","path":path}))?;
+                    let bytes = B64.decode(v["data"].as_str().context("没有内容")?)?;
+                    let mut out = if operation == "get" {
+                        save(bytes)?
+                    } else {
+                        json!({"text":String::from_utf8(bytes).context("请用 get 保存二进制文件")?})
+                    };
+                    out["hash"] = v["hash"].clone();
+                    out
+                }
+                _ => ask(json!({"op":operation,"path":path}))?,
+            }
+        }
         Action::Clients => desktop_work_partner::clients::catalog(true)?,
         Action::Sessions { client } => desktop_work_partner::clients::sessions(&client)?,
         Action::Find { query, limit } => {
@@ -170,7 +289,7 @@ fn main() -> Result<()> {
         }
         Action::Status { id } => {
             let m = s.message(&id)?;
-            json!({"id":m.id,"state":m.state,"seen":m.seen,"to":m.dest})
+            json!({"id":m.id,"state":m.state,"report":s.report(&id)?,"seen":m.seen,"to":m.dest})
         }
         Action::Task { title } => {
             s.task(&actor, &title)?;

@@ -307,6 +307,31 @@ try {
   await main.locator("aside button").filter({ hasText: "接入指南" }).click();
   await main.locator(".client-list>div").nth(32).waitFor();
   await shot(main, "clients");
+  assert.equal(await main.locator(".client-list .brand").count(), 33);
+  const failures = await main
+    .locator(".client-list .brand")
+    .evaluateAll(async (logos) => {
+      const bad = [];
+      for (const logo of logos) {
+        const image = logo.querySelector("img") || new Image();
+        if (!image.src)
+          image.src = getComputedStyle(logo.querySelector("i")).maskImage.slice(
+            5,
+            -2,
+          );
+        try {
+          await image.decode();
+        } catch {
+          bad.push(logo.dataset.brand);
+        }
+      }
+      return bad;
+    });
+  assert.deepEqual(failures, []);
+  console.log("33 brand images decoded");
+  await main.locator("aside button").filter({ hasText: "设备连接" }).click();
+  await main.getByText("添加局域网设备").waitFor();
+  await shot(main, "links");
   await main.locator("aside button").filter({ hasText: "版本更新" }).click();
   await main.locator(".versions").waitFor();
   const pref = main.locator(".auto-check input");

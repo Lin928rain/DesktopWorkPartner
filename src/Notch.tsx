@@ -6,7 +6,7 @@ import {
   CSSProperties,
 } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { EyePair, Look, eyeExtent, initialLook } from "./Eyes";
+import { useLook, EyePair, Look, eyeExtent, initialLook } from "./Eyes";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Bell,
@@ -35,6 +35,7 @@ import {
   Files,
   label,
   device,
+  taskTitle,
   running,
   brief,
   refresh,
@@ -269,8 +270,27 @@ export function Dock({ s, err }: { s: Snapshot; err: string }) {
       void off.then((f) => f());
     };
   }, []);
-  const mode = preview ? "watch" : unread ? "alert" : "quiet",
-    geo = geometry(s, mode, preview, event, edge);
+  const screen = s.screen,
+    eyes = useLook(s, screen?.actor || "");
+  const look = screen?.active ? eyes.look : preview;
+  const mode = look ? "watch" : screen || unread ? "alert" : "quiet",
+    geo = geometry(s, mode, look, screen ? 1 : event, edge);
+  useEffect(() => {
+    if (!screen?.active) return;
+    const indicate = () => {
+      if (
+        document.visibilityState === "visible" &&
+        document.querySelector(".notch .iris-pair")
+      )
+        void call("screen", { id: screen.id, op: "visible" }).catch(() => {});
+    };
+    const first = requestAnimationFrame(() => requestAnimationFrame(indicate));
+    const heartbeat = setInterval(indicate, 1500);
+    return () => {
+      cancelAnimationFrame(first);
+      clearInterval(heartbeat);
+    };
+  }, [screen?.id, screen?.active]);
   const people = s.agents.filter((a) => running(a, s));
   const active = ["read", "edit", "pick"].includes(view),
     locked = view === "edit";
@@ -383,7 +403,13 @@ export function Dock({ s, err }: { s: Snapshot; err: string }) {
   }, [view]);
   const members = [
     ...s.agents,
-    ...(s.peer ? [{ id: "peer/user", name: "对端用户", role: s.peer }] : []),
+    ...s.peers
+      .filter((p) => p.id)
+      .map((p) => ({
+        id: p.slot + "/user",
+        name: "对端用户",
+        role: p.name || p.slot,
+      })),
   ];
   const m = target?.message;
   return (
@@ -398,9 +424,9 @@ export function Dock({ s, err }: { s: Snapshot; err: string }) {
     >
       <Notch
         s={s}
-        look={preview}
+        look={look}
         mode={mode}
-        event={event}
+        event={screen ? 1 : event}
         edge={edge}
         onOpen={open}
       />
@@ -439,6 +465,20 @@ export function Dock({ s, err }: { s: Snapshot; err: string }) {
                 <Minus />
               </button>
             </div>
+            {screen && (
+              <button
+                className="surface"
+                onClick={() =>
+                  screen.active
+                    ? call("screen", { op: "stop", id: screen.id })
+                        .then(refresh)
+                        .catch(showError)
+                    : call("main", { section: "link" })
+                }
+              >
+                {screen.active ? "停止分享屏幕" : "有观看请求，点击处理"}
+              </button>
+            )}
             {people.length > 0 && (
               <div className="sheet">
                 {people.slice(queued, queued + 2).map((a) => (
@@ -449,10 +489,12 @@ export function Dock({ s, err }: { s: Snapshot; err: string }) {
                       choose(e.currentTarget, { agent: a.id }, true)
                     }
                   >
-                    <Avatar id={a.id} />
+                    <Avatar s={s} id={a.id} />
                     <span className="grow">
                       <strong>{a.name}</strong>
-                      <small>{a.task}</small>
+                      <small>
+                        {taskTitle(a)} · {device(s, a.id)}
+                      </small>
                     </span>
                     <ChevronRight />
                   </button>
@@ -511,7 +553,7 @@ export function Dock({ s, err }: { s: Snapshot; err: string }) {
                   )
                 }
               >
-                <Avatar id={x.sender} />
+                <Avatar s={s} id={x.sender} />
                 <span className="grow">
                   <strong>
                     {label(s, x.sender)} <small>{device(s, x.sender)}</small>
@@ -547,7 +589,7 @@ export function Dock({ s, err }: { s: Snapshot; err: string }) {
                           choose(e.currentTarget, { agent: a.id }, true)
                         }
                       >
-                        <Avatar id={a.id} />
+                        <Avatar s={s} id={a.id} />
                         <span className="grow">
                           {a.name}
                           <small>{a.role}</small>
@@ -562,7 +604,7 @@ export function Dock({ s, err }: { s: Snapshot; err: string }) {
                   <>
                     <div className="sheet pad">
                       <div className="row">
-                        <Avatar id={target.agent} />
+                        <Avatar s={s} id={target.agent} />
                         <strong className="grow">
                           {label(s, target.agent)}
                         </strong>

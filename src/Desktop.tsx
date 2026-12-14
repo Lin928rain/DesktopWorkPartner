@@ -51,11 +51,14 @@ import {
   label,
   running,
   remote,
+  taskTitle,
+  online,
   connected,
   events,
   features,
   glyphNames,
 } from "./shared";
+import { LinkPanel, ShareBanner, Delegate, Report } from "./Devices";
 import { Eyes, useLook } from "./Eyes";
 import { Notch } from "./Notch";
 import { Updates, useUpdates } from "./Updates";
@@ -105,7 +108,7 @@ export function Desktop({ s, err }: { s: Snapshot; err: string }) {
     };
   }, []);
   const unread = s.inbox.filter((m) => !m.seen).length;
-  const canSend = s.agents.length > 0 || !!s.peer;
+  const canSend = s.agents.length > 0 || s.peers.some((p) => p.id);
   const newMember = () => {
     select("");
     route("agents");
@@ -138,10 +141,10 @@ export function Desktop({ s, err }: { s: Snapshot; err: string }) {
         key={a.id}
         onClick={() => open({ agent: a.id })}
       >
-        <Avatar id={a.id} />
+        <Avatar s={s} id={a.id} />
         <span className="grow">
           <strong>{a.name}</strong>
-          <small>{running(a, s) ? a.task : a.role || "独立收件箱"}</small>
+          <small>{running(a, s) ? taskTitle(a) : a.role || "独立收件箱"}</small>
         </span>
         <small>{device(s, a.id)}</small>
         <ChevronRight />
@@ -163,7 +166,7 @@ export function Desktop({ s, err }: { s: Snapshot; err: string }) {
       {messages.map((m) => (
         <article key={m.id}>
           <div className="row">
-            <Avatar id={m.sender} />
+            <Avatar s={s} id={m.sender} />
             <span className="grow">
               <strong>{label(s, m.sender)}</strong>{" "}
               <small>
@@ -182,15 +185,19 @@ export function Desktop({ s, err }: { s: Snapshot; err: string }) {
           </div>
           <div className="row">
             <small className="grow">
-              {m.state === "queued"
-                ? "等待同步"
-                : m.state === "delivered"
-                  ? "对端已接收"
-                  : m.state === "cancelled"
-                    ? "已撤销"
-                    : m.seen
-                      ? "本机已读"
-                      : "已存入收件箱"}{" "}
+              {s.reports[m.id] ? (
+                <Report s={s} id={m.id} />
+              ) : m.state === "queued" ? (
+                "等待同步"
+              ) : m.state === "delivered" ? (
+                "对端已接收"
+              ) : m.state === "cancelled" ? (
+                "已撤销"
+              ) : m.seen ? (
+                "本机已读"
+              ) : (
+                "已存入收件箱"
+              )}{" "}
               {m.parent ? " · 回复" : ""}
             </small>
             {m.dest === "user" && (
@@ -278,6 +285,7 @@ export function Desktop({ s, err }: { s: Snapshot; err: string }) {
             )}
           </button>
         </header>
+        <ShareBanner s={s} />
         {page === "home" && (
           <>
             <section className="banner">
@@ -286,7 +294,11 @@ export function Desktop({ s, err }: { s: Snapshot; err: string }) {
                   <Radio />
                   本机已就绪
                 </span>
-                {!!connected(s) && <span className="tag">已连接 {s.peer}</span>}
+                {!!connected(s) && (
+                  <span className="tag">
+                    已连接 {s.peers.filter(online).length} 台设备
+                  </span>
+                )}
               </div>
               <h2>
                 {busy.length ? busy.length + " 项工作进行中" : "工作台已就绪"}
@@ -295,8 +307,9 @@ export function Desktop({ s, err }: { s: Snapshot; err: string }) {
                 {s.agents.length} 个成员收件箱　·　{unread} 条未读　·　
                 {s.queued} 条待同步
               </p>
-              <button onClick={() => route(s.link ? "agents" : "link")}>
-                {s.link ? "查看协作成员" : "连接另一台电脑"} <ArrowUpRight />
+              <button onClick={() => route(s.peers.length ? "agents" : "link")}>
+                {s.peers.length ? "查看协作成员" : "连接另一台电脑"}{" "}
+                <ArrowUpRight />
               </button>
               <div className="orbit">
                 <div />
@@ -364,7 +377,7 @@ export function Desktop({ s, err }: { s: Snapshot; err: string }) {
                   key={a.id}
                   onClick={() => select(a.id)}
                 >
-                  <Avatar id={a.id} />
+                  <Avatar s={s} id={a.id} />
                   <span className="grow">
                     <strong>{a.name}</strong>
                     <small>
@@ -452,11 +465,17 @@ export function Desktop({ s, err }: { s: Snapshot; err: string }) {
               {pick && (
                 <div className="scroll">
                   {s.agents.map(card)}
-                  {s.peer && (
-                    <button onClick={() => open({ agent: "peer/user" })}>
-                      发给对端用户 · {s.peer}
-                    </button>
-                  )}
+                  {s.peers
+                    .filter((p) => p.id)
+                    .map((p) => (
+                      <button
+                        key={p.slot}
+                        onClick={() => open({ agent: p.slot + "/user" })}
+                      >
+                        发给对端用户 · {p.name}
+                      </button>
+                    ))}
+                  <Delegate s={s} />
                 </div>
               )}
               {target && (
@@ -575,8 +594,8 @@ function AgentForm({
         <p className="help">
           {a
             ? running(a, s)
-              ? a.task
-              : "暂无任务上报"
+              ? taskTitle(a)
+              : taskTitle(a) || "暂无任务上报"
             : "为独立实例创建专属收件箱。"}
           {system?.found.includes(key) ? " · 已检测到 CLI" : ""}
         </p>
@@ -638,30 +657,28 @@ function AgentForm({
           {clientOf(s, key, clients) === "codex" && (
             <CodexBinding s={s} id={key} key={key} />
           )}
-          <h3>桌面互动偏好</h3>
-          <div className="switches">
-            {features.map((v, i) => (
-              <button
-                role="switch"
-                aria-checked={toggles[i]}
-                key={v}
-                onClick={() =>
-                  setPref(
-                    "features-" + key,
-                    toggles.map((x, j) => (i === j ? !x : x)),
-                  )
-                }
-              >
-                {v}
-                <i />
-              </button>
-            ))}
-          </div>
-          <small>偏好已保存在本机。互动执行与真实屏幕查看尚未接入。</small>
+          <small>原厂会话状态与成员主动上报的任务独立显示。</small>
         </>
       )}
       {a && (
         <>
+          <h3>屏幕分享</h3>
+          <div className="switches">
+            <button
+              role="switch"
+              aria-checked={toggles[5]}
+              onClick={() =>
+                setPref(
+                  "features-" + key,
+                  toggles.map((v, i) => (i === 5 ? !v : v)),
+                )
+              }
+            >
+              允许申请观看屏幕
+              <i />
+            </button>
+          </div>
+          <small>每次需要你选择窗口或屏幕，最多分享 60 秒。</small>
           <h3>眼睛样式</h3>
           <MemberEyes s={s} id={key} />
         </>
@@ -756,7 +773,7 @@ function CodexBinding({ s, id }: { s: Snapshot; id: string }) {
         <>
           <p>
             绑定后，本机和配对设备发给此成员的新消息会触发 Codex
-            查收提醒，可能消耗模型额度。回复只进收件箱。请选定可信设备和会话。
+            查收提醒，可能消耗模型额度。用户回复可提醒原会话。请选定可信设备和会话。
           </p>
           <div className="row wrap">
             <input
@@ -1020,126 +1037,6 @@ function Appearance({ s }: { s: Snapshot }) {
           </button>
         ))}
       </div>
-    </div>
-  );
-}
-function LinkPanel({ s }: { s: Snapshot }) {
-  const [value, input] = useState(""),
-    [code, set] = useState(""),
-    [joining, toggle] = useState(false),
-    [confirm, ask] = useState(false);
-  async function act(mode: string) {
-    try {
-      const res = await call<string>("link", { mode, value });
-      set(mode === "host" ? res : "");
-      input("");
-      ask(false);
-      refresh();
-    } catch (e) {
-      showError(e);
-    }
-  }
-  return (
-    <div className="sheet pad guide">
-      <div className="row">
-        <MonitorSmartphone />
-        <h2>
-          {connected(s)
-            ? s.peer + " · 已连接"
-            : s.link
-              ? "等待对端连接"
-              : "连接另一台电脑"}
-        </h2>
-      </div>
-      <p>
-        首版支持一对一局域网连接。两台电脑都运行 WorkPartner
-        后，在一端创建连接，在另一端加入。
-      </p>
-      {s.link ? (
-        <>
-          <code>
-            {s.addr} · {s.link === "host" ? "接收连接" : "主动连接"}
-          </code>
-          <p>
-            待同步 {s.queued} 条　{s.last ? "最近在线 " + time(s.last) : ""}
-          </p>
-          {s.error && <p className="warn">{s.error}</p>}
-          {s.link === "host" && (
-            <button
-              className="soft"
-              onClick={() =>
-                code ? set("") : call<string>("code").then(set).catch(showError)
-              }
-            >
-              {code ? "隐藏配对码" : "显示配对码"}
-            </button>
-          )}
-          {code && (
-            <>
-              <label>
-                请仅通过可信渠道交给自己的另一台设备
-                <input
-                  value={code}
-                  readOnly
-                  onFocus={(e) => e.target.select()}
-                />
-              </label>
-              <small>配对码包含连接密钥，解除后失效。</small>
-            </>
-          )}
-          <hr />
-          <button
-            className="warn"
-            onClick={() => (confirm ? act("off") : ask(true))}
-          >
-            {confirm ? "确认解除并取消未送达消息" : "解除连接"}
-          </button>
-          {confirm && <button onClick={() => ask(false)}>取消</button>}
-        </>
-      ) : (
-        <>
-          <div className="row">
-            <button
-              className={!joining ? "active" : ""}
-              onClick={() => {
-                toggle(false);
-                input("");
-              }}
-            >
-              创建连接
-            </button>
-            <button
-              className={joining ? "active" : ""}
-              onClick={() => {
-                toggle(true);
-                input("");
-              }}
-            >
-              加入连接
-            </button>
-          </div>
-          <label>
-            {joining ? "另一台电脑生成的配对码" : "本机局域网 IPv4 地址及端口"}
-            <input
-              value={value}
-              onChange={(e) => input(e.target.value)}
-              placeholder={joining ? "粘贴配对码" : "例如 192.168.1.20:45820"}
-            />
-          </label>
-          <button
-            className="primary"
-            disabled={!value.trim()}
-            onClick={() => act(joining ? "join" : "host")}
-          >
-            <Network />
-            {joining ? "开始连接" : "创建配对码"}
-          </button>
-        </>
-      )}
-      <p className="help">
-        连接后双方交换设备名、成员名录及任务状态。消息与附件仅同步明确发给对端的内容。每条消息最多
-        8 个附件，合计 16 MiB。
-      </p>
     </div>
   );
 }

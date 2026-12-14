@@ -1,0 +1,82 @@
+.links,
+.explorer,
+.delegation[open],
+.sharing {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.links > .sheet {
+  min-width: 0;
+}
+.paired small,
+.share-banner small {
+  display: block;
+}
+.paired .controls,
+.explorer,
+.sharing,
+.viewer,
+.delegation {
+  border-top: 1px solid var(--line);
+  margin-top: 15px;
+  padding-top: 15px;
+}
+.paired p,
+.links p,
+.sharing p,
+.viewer p {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.viewer img {
+  display: block;
+  max-width: 100%;
+  max-height: 58vh;
+  margin: 0 auto 12px;
+  border-radius: 12px;
+}
+.share-banner {
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  background: var(--gentle);
+}
+.links .row input.grow {
+  width: auto;
+  min-width: 125px;
+}
+.entries {
+  max-height: 345px;
+  overflow: auto;
+}
+.entries .row + .row {
+  border-top: 1px solid var(--line);
+}
+.entries button.grow {
+  justify-content: flex-start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.explorer strong {
+  overflow-wrap: anywhere;
+}
+.explorer .editor {
+  font:
+    13px/1.7 Consolas,
+    monospace;
+  height: 300px;
+  resize: vertical;
+}
+.delegation summary {
+  cursor: pointer;
+  color: var(--strong);
+  font-weight: 600;
+}
+.delegation textarea,
+.editor {
+  padding: 12px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  border-radius: 12px;
+  width: 100%;
+}
