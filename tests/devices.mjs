@@ -36,6 +36,7 @@ async function instance(name) {
   const env = {
     ...process.env,
     DWP_HOME: home,
+    DWP_TEST_CAPTURE: "two-panels",
     COMPUTERNAME: name,
     CODEX_HOME: join(home, "codex"),
     WEBVIEW2_USER_DATA_FOLDER: join(home, "webview"),
@@ -174,29 +175,37 @@ try {
   assert.equal(readFileSync(join(root, "资料/demo.txt"), "utf8"), "from UI");
   await ui.screenshot({ path: resolve(".build/linked.png") });
   console.log("desktop edit passed");
-  const native = await c.main.evaluate(
-    () => typeof navigator.mediaDevices?.getDisplayMedia,
-  );
-  console.log("WebView2 getDisplayMedia", native);
-  // No real desktop capture. Exercise the UI and relay with a synthetic canvas.
+  // Exercise the GDI-to-JPEG pipeline with a two-panel memory DC only.
   await c.main.evaluate(() => {
     window.pickCount = 0;
     navigator.mediaDevices.getDisplayMedia = async () => {
       window.pickCount++;
-      const canvas = document.createElement("canvas");
-      canvas.width = 360;
-      canvas.height = 200;
-      const ctx = canvas.getContext("2d");
-      setInterval(() => {
-        ctx.fillStyle = "#33cc99";
-        ctx.fillRect(0, 0, 360, 200);
-      }, 100);
-      return (window.lastStream = canvas.captureStream(2));
+      throw Error("Browser picker must not be invoked");
     };
   });
   await card.getByText("申请观看").click();
-  await c.main.getByText("选择分享内容").click();
-  await ui.locator(".viewer img").waitFor();
+  await c.main.getByText("允许观看全部屏幕").click();
+  const preview = ui.locator(".viewer img");
+  await preview.waitFor();
+  const pixels = await preview.evaluate(async (img) => {
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(img, 0, 0);
+    return [
+      canvas.width,
+      canvas.height,
+      ctx.getImageData(20, 40, 1, 1).data[0],
+      ctx.getImageData(canvas.width - 20, 40, 1, 1).data[0],
+    ];
+  });
+  assert.deepEqual(pixels, [1920, 720, 0, 255]);
+  assert.equal(await c.main.evaluate(() => window.pickCount), 0);
+  console.log(
+    "native GDI two-panel composition and JPEG pixels passed without browser picker",
+  );
   await c.dock
     .locator(".notch .sign .iris-pair")
     .first()
@@ -227,7 +236,7 @@ try {
         code === 0 ? ok() : fail(Error("watch " + code)),
       );
     });
-    await c.main.getByText("选择分享内容").click();
+    await c.main.getByText("允许观看全部屏幕").click();
     await delivered;
     assert.equal(readFileSync(capture)[0], 255);
     await until(async () => !(await c.api("snapshot")).screen);
@@ -265,7 +274,7 @@ try {
   assert.equal(await duration.inputValue(), "60");
   await duration.selectOption({ label: "无限制" });
   await c.main.screenshot({ path: resolve(".build/access.png") });
-  await host.getByText("选择自动分享内容").click();
+  await host.getByText("开启全屏放行").click();
   await c.main.getByText("结束自动放行").waitFor();
   await c.main
     .locator(".share-banner")
@@ -273,7 +282,6 @@ try {
     .waitFor();
   await host.getByText(/放行时长无限制/).waitFor();
   assert.equal((await c.api("snapshot")).access.sources[0].expires, null);
-  const pickCount = await c.main.evaluate(() => window.pickCount);
   const capture = join(base, "automatic.jpg");
   assert.throws(() => request("watch", "--file", capture));
   for (let i = 0; i < 2; i++) {
@@ -290,8 +298,7 @@ try {
     await until(async () => !(await c.api("snapshot")).screen);
     await ui.locator(".viewer").waitFor({ state: "detached" });
   }
-  assert.equal(await c.main.evaluate(() => window.pickCount), pickCount);
-  assert.equal(await c.main.evaluate(() => window.lastStream.active), false);
+  assert.equal(await c.main.evaluate(() => window.pickCount), 0);
   assert.equal((await c.api("snapshot")).access.sources.length, 0);
   console.log(
     "file ACL, desktop auto grant reuse, agent isolation and source revocation passed",
@@ -302,7 +309,7 @@ try {
   await select.selectOption("art");
   await choose(screen, "自动放行");
   await duration.selectOption("15");
-  await host.getByText("选择自动分享内容").click();
+  await host.getByText("开启全屏放行").click();
   await c.main.getByText("结束自动放行").waitFor();
   const remaining =
     (await c.api("snapshot")).access.sources[0].expires - Date.now();
@@ -312,9 +319,7 @@ try {
   await until(async () => !(await c.api("snapshot")).screen);
   assert.equal((await c.api("snapshot")).access.sources.length, 1);
   await choose(screen, "每次询问");
-  await until(
-    async () => !(await c.main.evaluate(() => window.lastStream.active)),
-  );
+  await c.main.getByText("结束自动放行").waitFor({ state: "detached" });
   assert.equal((await c.api("snapshot")).access.sources.length, 0);
   console.log(
     "fallback prompt, automatic agent frame and revocation on policy change passed",
@@ -334,7 +339,7 @@ try {
   const personal = c.main.locator(".profiles .access-panel");
   await choose(personal.getByRole("group", { name: "观看屏幕" }), "自动放行");
   await personal.getByLabel("放行时长").selectOption({ label: "无限制" });
-  await personal.getByText("选择自动分享内容").click();
+  await personal.getByText("开启全屏放行").click();
   await c.main.getByText("结束自动放行").waitFor();
   assert.equal((await c.api("snapshot")).access.sources[0].expires, null);
   const local = join(base, "local-auto.jpg");
@@ -348,6 +353,7 @@ try {
   await a.api("link", { mode: "off", value: "peer2" });
   assert.equal(a.cli("devices").length, 1);
   assert.equal(a.cli("find", "peer/art").length, 1);
+  assert.equal(await c.main.evaluate(() => window.pickCount), 0);
   console.log("synthetic share / stop and independent disconnect passed");
 } finally {
   for (const i of instances) {

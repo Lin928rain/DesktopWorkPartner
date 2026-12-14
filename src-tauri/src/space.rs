@@ -294,7 +294,7 @@ fn process(s: &Store, slot: &str, actor: &str, body: &Value, desktop: bool) -> R
 }
 
 // A session belongs to exactly one peer and actor. No capture API on the wire.
-// A frame can only be published by the desktop after its user chose a source.
+// Native frames are captured only after this session has a visible local indicator.
 struct Watch {
     root: PathBuf,
     slot: String,
@@ -304,7 +304,7 @@ struct Watch {
     active: bool,
     source: Option<String>,
     indicated: i64,
-    frame: Option<String>,
+    last_capture: Option<std::time::Instant>,
     last: i64,
 }
 static LIVE: Mutex<Option<Watch>> = Mutex::new(None);
@@ -323,12 +323,13 @@ fn stale(s: &Store, w: &Watch) -> bool {
         }
         || (w.active && now() - w.last > 6500)
 }
-pub fn revoke(slot: &str) {
-    access::revoke(slot);
+// Closing the main window revokes all grants. Peer events affect only their own profile.
+pub fn revoke(target: Option<(&Store, &str)>) {
+    access::revoke(target);
     if let Ok(mut live) = LIVE.lock() {
         if live
             .as_ref()
-            .is_some_and(|w| w.slot == slot || slot.is_empty())
+            .is_some_and(|w| target.is_none_or(|(s, slot)| w.root == s.root && w.slot == slot))
         {
             *live = None
         }
@@ -359,7 +360,10 @@ fn watch(s: &Store, slot: &str, actor: &str, b: &Value, desktop: bool) -> Result
         "分享方已禁止此身份观看"
     );
     let mut live = LIVE.lock().unwrap();
-    if live.as_ref().is_some_and(|w| stale(s, w)) {
+    if live
+        .as_ref()
+        .is_some_and(|w| w.root == s.root && stale(s, w))
+    {
         *live = None
     }
     if b["op"] == "watch" {
@@ -380,22 +384,53 @@ fn watch(s: &Store, slot: &str, actor: &str, b: &Value, desktop: bool) -> Result
             active: auto,
             source,
             indicated: 0,
-            frame: None,
+            last_capture: None,
             last: now(),
         });
         return Ok(json!({"id":id}));
     }
     let w = live
-        .as_ref()
-        .filter(|w| w.root == s.root && w.actor == full && b["id"] == w.id)
+        .as_mut()
+        .filter(|w| w.root == s.root && w.slot == slot && w.actor == full && b["id"] == w.id)
         .context("分享已结束或对方未同意")?;
     if b["op"] == "stop" {
         *live = None;
         return Ok(json!({}));
     }
-    Ok(json!({"image":if now()-w.indicated<4000 {w.frame.as_ref()}else{None},"active":w.active}))
+    if !w.active
+        || !indicated(w)
+        || w.last_capture
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(1000))
+    {
+        return Ok(json!({"active":w.active,"image":null}));
+    }
+    let id = w.id.clone();
+    w.last_capture = Some(std::time::Instant::now());
+    w.last = now();
+    // Let the sharing device stop viewing during a slow capture or JPEG encode.
+    drop(live);
+    let image = crate::capture::frame();
+    let mut live = LIVE.lock().unwrap();
+    let w = live
+        .as_ref()
+        .filter(|w| w.id == id && w.root == s.root)
+        .context("分享已停止")?;
+    if stale(s, w) || !indicated(w) {
+        *live = None;
+        bail!("分享已停止");
+    }
+    match image {
+        Ok(data) => Ok(json!({"active":true,"image":data})),
+        Err(err) => {
+            *live = None;
+            Err(err)
+        }
+    }
 }
-pub fn publish(s: &Store, id: &str, op: &str, image: Option<&str>) -> Result<()> {
+fn indicated(w: &Watch) -> bool {
+    w.indicated > 0 && (0..4000).contains(&(now() - w.indicated))
+}
+pub fn publish(s: &Store, id: &str, op: &str) -> Result<()> {
     let mut live = LIVE.lock().unwrap();
     let w = live
         .as_mut()
@@ -417,14 +452,6 @@ pub fn publish(s: &Store, id: &str, op: &str, image: Option<&str>) -> Result<()>
         "visible" if w.active => {
             w.indicated = now();
             return Ok(());
-        }
-        "frame" if w.active => {
-            let image = image.context("缺少画面")?;
-            ensure!(
-                image.starts_with("data:image/jpeg;base64,") && image.len() < 2000000,
-                "画面格式错误"
-            );
-            w.frame = Some(image.into());
         }
         _ => bail!("分享状态已变更"),
     }
@@ -475,13 +502,17 @@ mod tests {
         let id = req["id"].as_str().unwrap();
         let frame = json!({"op":"frame","id":id});
         assert!(run(frame.clone())?["image"].is_null());
-        assert!(publish(&s, id, "frame", None).is_err());
-        publish(&s, id, "start", None)?;
-        publish(&s, id, "frame", Some("data:image/jpeg;base64,dGVzdA=="))?;
+        assert!(publish(&s, id, "visible").is_err());
+        publish(&s, id, "start")?;
         assert!(run(frame.clone())?["image"].is_null());
-        publish(&s, id, "visible", None)?;
+        let other = tempfile::tempdir()?;
+        revoke(Some((&Store::open(other.path())?, "peer")));
+        publish(&s, id, "visible")?;
         assert!(run(frame.clone())?["image"].is_string());
-        publish(&s, id, "stop", None)?;
+        assert!(run(frame.clone())?["image"].is_null());
+        LIVE.lock().unwrap().as_mut().unwrap().indicated = now() - 5000;
+        assert!(run(frame.clone())?["image"].is_null());
+        publish(&s, id, "stop")?;
         assert!(run(frame).is_err());
         let set = |level: &str| {
             access::change(
@@ -495,12 +526,12 @@ mod tests {
         let request = json!({"op":"watch"});
         run(request.clone())?;
         assert_eq!(screen_status(&s)?["active"], false);
-        revoke("peer");
+        revoke(Some((&s, "peer")));
         let source = access::prepare(&s, "peer", "a", 15, &json!({"user":"auto"}))?;
         process(&s, "peer", "user", &request, false)?;
         assert_eq!(screen_status(&s)?["active"], false);
         let manual = screen_status(&s)?;
-        publish(&s, manual["id"].as_str().unwrap(), "stop", None)?;
+        publish(&s, manual["id"].as_str().unwrap(), "stop")?;
         let req = run(request.clone())?;
         assert_eq!(screen_status(&s)?["source"], source);
         assert_eq!(screen_status(&s)?["active"], true);

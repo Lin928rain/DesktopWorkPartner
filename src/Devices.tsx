@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowUp,
@@ -31,13 +31,7 @@ import {
   Msg,
 } from "./shared";
 import "./devices.css";
-import {
-  displayFolder,
-  AccessPanel,
-  AutoBanners,
-  pickScreen,
-  preparedStream,
-} from "./Access";
+import { displayFolder, AccessPanel, AutoBanners } from "./Access";
 
 const reports: Record<string, string> = {
   read: "已读",
@@ -113,97 +107,26 @@ export function ShareBanner({ s }: { s: Snapshot }) {
   return (
     <>
       <AutoBanners s={s} />
-      {s.screen ? <Sharing key={s.screen.id} s={s} screen={s.screen} /> : null}
+      {s.screen && !s.screen.source ? (
+        <Sharing key={s.screen.id} s={s} screen={s.screen} />
+      ) : null}
     </>
   );
 }
 function Sharing({ screen, s }: { screen: Screen; s: Snapshot }) {
-  const [busy, wait] = useState(false),
-    stream = useRef<MediaStream | null>(null),
-    player = useRef<HTMLVideoElement | null>(null),
-    timer = useRef(0),
-    alive = useRef(true);
-  function close() {
-    clearInterval(timer.current);
-    if (player.current) player.current.srcObject = null;
-    stream.current?.getTracks().forEach((t) => {
-      if (screen.source) {
-        t.enabled = false;
-        return;
-      }
-      t.onended = null;
-      t.stop();
-    });
-    stream.current = null;
-  }
-  function stop() {
-    alive.current = false;
-    close();
-    void call("screen", { id: screen.id, op: "stop" })
-      .catch(() => {})
-      .finally(refresh);
-  }
-  useEffect(() => {
-    alive.current = true;
-    if (screen.source) void start();
-    return () => {
-      alive.current = false;
-      close();
-    };
-  }, []);
-  async function start() {
+  const [busy, wait] = useState(false);
+  async function respond(op: "start" | "stop") {
     wait(true);
     try {
-      const src = screen.source
-        ? preparedStream(screen.source)
-        : await pickScreen();
-      stream.current = src;
-      if (!alive.current) {
-        close();
-        return;
-      }
-      if (screen.source) src.getVideoTracks()[0].enabled = true;
-      else src.getVideoTracks()[0].onended = stop;
-      const video = document.createElement("video");
-      player.current = video;
-      video.muted = true;
-      video.srcObject = src;
-      await video.play();
-      if (!alive.current) return;
-      if (!screen.source) await call("screen", { id: screen.id, op: "start" });
+      await call("screen", { id: screen.id, op });
       refresh();
-      const canvas = document.createElement("canvas");
-      const draw = () => {
-        if (!alive.current || !video.videoWidth) return;
-        const scale = Math.min(
-          1,
-          1440 / video.videoWidth,
-          900 / video.videoHeight,
-        );
-        canvas.width = video.videoWidth * scale;
-        canvas.height = video.videoHeight * scale;
-        canvas
-          .getContext("2d")!
-          .drawImage(video, 0, 0, canvas.width, canvas.height);
-        void call("screen", {
-          id: screen.id,
-          op: "frame",
-          image: canvas.toDataURL("image/jpeg", 0.8),
-        }).catch(() => {
-          if (alive.current) stop();
-        });
-      };
-      if (alive.current) {
-        draw();
-        timer.current = window.setInterval(draw, 1200);
-      }
     } catch (e) {
-      if (!alive.current) return;
-      stop();
-      if ((e as Error).name !== "NotAllowedError") showError(e);
+      showError(e);
+    } finally {
+      wait(false);
     }
   }
-  return screen.source ? null : (
+  return (
     <div className="sheet share-banner row wrap">
       <Monitor />
       <div className="grow">
@@ -211,16 +134,20 @@ function Sharing({ screen, s }: { screen: Screen; s: Snapshot }) {
         <small>
           {device(s, screen.actor)} · {label(s, screen.actor)}　
           {screen.active
-            ? "最多 60 秒，随时可停止"
-            : "只分享所选画面，无声音或控制权。对方可以保存画面。"}
+            ? "正在分享全部显示器，最多 60 秒，随时可停止"
+            : "将分享全部显示器的可见内容，最多 60 秒。对方可保存画面，无声音或控制权。"}
         </small>
       </div>
-      <button onClick={stop} className="warn">
+      <button onClick={() => respond("stop")} className="warn">
         {screen.active ? "停止分享" : "拒绝"}
       </button>
       {!screen.active && (
-        <button className="primary" disabled={busy} onClick={start}>
-          选择分享内容
+        <button
+          className="primary"
+          disabled={busy}
+          onClick={() => respond("start")}
+        >
+          允许观看全部屏幕
         </button>
       )}
     </div>
@@ -267,7 +194,7 @@ function Viewer({ slot, exit }: { slot: string; exit: () => void }) {
   return (
     <div className="viewer">
       {image ? (
-        <img alt="对端选择的分享画面" src={image} />
+        <img alt="对端分享的画面" src={image} />
       ) : (
         <p>正在请求画面，等待对端放行…</p>
       )}

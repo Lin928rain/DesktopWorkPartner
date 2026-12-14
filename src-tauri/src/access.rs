@@ -192,13 +192,13 @@ pub fn change(s: &Store, c: Change) -> Result<()> {
     rules.save(s, slot)?;
     tx.commit()?;
     if c.resource == "screen" {
-        crate::space::revoke(slot);
+        crate::space::revoke(Some((s, slot)));
     }
     Ok(())
 }
 
-// The picker lives in the main WebView. This lease never persists across restarts.
-// A fresh opaque ID binds each automatic watch to precisely one chosen stream.
+// An explicit full-desktop grant is only valid in this process and for this device.
+// Legacy screen policies alone never enable native capture.
 #[derive(Serialize, Clone)]
 struct Source {
     #[serde(skip)]
@@ -206,16 +206,13 @@ struct Source {
     slot: String,
     device: String,
     id: String,
-    // None keeps this particular picker session open without a wall-clock deadline.
+    // None removes the time limit, not the other revocation conditions.
     expires: Option<i64>,
-    #[serde(skip)]
-    beat: i64,
 }
 static SOURCES: Mutex<Vec<Source>> = Mutex::new(Vec::new());
 fn current(s: &Store, source: &Source) -> bool {
     source.root == s.root
         && source.expires.is_none_or(|deadline| now() < deadline)
-        && now() - source.beat < 12000
         && device(s, &source.slot).ok().as_ref() == Some(&source.device)
         && (source.slot == "local" || s.online(&source.slot))
 }
@@ -244,7 +241,7 @@ pub fn prepare(
     let mut sources = SOURCES.lock().unwrap();
     ensure!(
         !sources.iter().any(|g| g.slot == slot && current(s, g)),
-        "这台设备已有分享源"
+        "这台设备已开启自动放行"
     );
     let id = uuid::Uuid::new_v4().simple().to_string();
     sources.push(Source {
@@ -253,18 +250,8 @@ pub fn prepare(
         device: expected.into(),
         id: id.clone(),
         expires,
-        beat: now(),
     });
     Ok(id)
-}
-pub fn heartbeat(s: &Store, id: &str) -> Result<()> {
-    let mut sources = SOURCES.lock().unwrap();
-    let source = sources
-        .iter_mut()
-        .find(|g| g.id == id && current(s, g))
-        .context("自动放行已结束")?;
-    source.beat = now();
-    Ok(())
 }
 pub fn source(s: &Store, slot: &str) -> Option<String> {
     SOURCES
@@ -274,11 +261,11 @@ pub fn source(s: &Store, slot: &str) -> Option<String> {
         .find(|g| g.slot == slot && current(s, g))
         .map(|g| g.id.clone())
 }
-pub fn revoke(slot: &str) {
+pub(crate) fn revoke(target: Option<(&Store, &str)>) {
     SOURCES
         .lock()
         .unwrap()
-        .retain(|g| !slot.is_empty() && g.slot != slot);
+        .retain(|g| target.is_some_and(|(s, slot)| g.root != s.root || g.slot != slot));
 }
 pub fn stop(s: &Store, id: &str) {
     SOURCES
@@ -333,7 +320,7 @@ mod tests {
         assert!(prepare(&s, slot, "eight", 15, &expected).is_err());
         assert!(prepare(&s, slot, "seven", -1, &expected).is_err());
         let id = prepare(&s, slot, "seven", 15, &expected)?;
-        heartbeat(&s, &id)?;
+        assert_eq!(source(&s, slot).as_deref(), Some(id.as_str()));
         assert!(source(&s, "peer8").is_none());
         assert!(prepare(&s, slot, "seven", 15, &expected).is_err());
         SOURCES
@@ -343,23 +330,15 @@ mod tests {
             .find(|x| x.id == id)
             .unwrap()
             .expires = Some(now() - 1);
-        assert!(heartbeat(&s, &id).is_err());
         assert!(source(&s, slot).is_none());
         let next = prepare(&s, slot, "seven", 0, &expected)?;
-        heartbeat(&s, &next)?;
         let state = snapshot(&s)?;
         assert_eq!(state["sources"][0]["id"], next);
         assert_eq!(state["sources"][0].get("expires"), Some(&Value::Null));
         assert_eq!(source(&s, slot).as_deref(), Some(next.as_str()));
-        SOURCES
-            .lock()
-            .unwrap()
-            .iter_mut()
-            .find(|x| x.id == next)
-            .unwrap()
-            .beat = now() - 13000;
+        s.put("peer7_last", "0")?;
         assert!(source(&s, slot).is_none());
-        revoke(slot);
+        revoke(Some((&s, slot)));
         Ok(())
     }
 }

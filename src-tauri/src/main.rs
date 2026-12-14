@@ -118,9 +118,8 @@ fn api(app: &AppHandle, s: &Store, action: &str, v: Value) -> Result<Value> {
                 &v["screen"]
             )?)
         }
-        "source_live" => access::heartbeat(s, arg(&v, "id")?)?,
         "source_stop" => access::stop(s, arg(&v, "id")?),
-        "screen" => space::publish(s, arg(&v, "id")?, arg(&v, "op")?, v["image"].as_str())?,
+        "screen" => space::publish(s, arg(&v, "id")?, arg(&v, "op")?)?,
         "track" => s.track(arg(&v, "member")?, arg(&v, "client")?, arg(&v, "thread")?)?,
         "delegate" => {
             let dest = s.delegate("user", arg(&v, "role")?)?;
@@ -272,13 +271,18 @@ fn call(
     action: String,
     data: Value,
 ) -> Result<Value, String> {
-    if (matches!(action.as_str(), "access" | "source_start" | "source_live")
-        || (action == "screen" && matches!(data["op"].as_str(), Some("start" | "frame"))))
+    if (matches!(action.as_str(), "access" | "source_start")
+        || (action == "screen" && data["op"] == "start"))
         && window.label() != "main"
     {
         return Err("请在主窗口管理分享".into());
     }
-    if action == "screen" && data["op"] == "visible" && window.label() != "dock" {
+    if action == "screen"
+        && data["op"] == "visible"
+        && (window.label() != "dock"
+            || !window.is_visible().unwrap_or(false)
+            || window.is_minimized().unwrap_or(true))
+    {
         return Err("缺少刘海指示".into());
     }
     let s = node.0.lock().map_err(|_| "存储忙".to_string())?;
@@ -568,7 +572,7 @@ fn main() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 if win.label() == "main" {
-                    space::revoke("")
+                    space::revoke(None)
                 }
                 let _ = win.hide();
             }

@@ -140,7 +140,7 @@ pub fn config(s: &Store, mode: &str, input: &str) -> Result<String> {
         tx.execute("DELETE FROM requests WHERE slot=?", [slot])?;
         tx.execute("UPDATE reports SET sync=NULL WHERE sync=?", [slot])?;
         tx.commit()?;
-        crate::space::revoke(slot);
+        crate::space::revoke(Some((s, slot)));
         return Ok(String::new());
     }
     let slots = s.slots()?;
@@ -398,7 +398,7 @@ pub fn worker() {
                         };
                         while still_linked(&s, &slot, &key).unwrap_or(false) {
                             if let Err(e) = run(&s, &slot, &key) {
-                                crate::space::revoke(&slot);
+                                crate::space::revoke(Some((&s, &slot)));
                                 if still_linked(&s, &slot, &key).unwrap_or(false) {
                                     let _ = s.put(&format!("{slot}_error"), &e.to_string());
                                     let _ = s.put(&format!("{slot}_last"), "0");

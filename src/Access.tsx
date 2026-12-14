@@ -5,58 +5,8 @@ import { call, refresh, showError, online, Snapshot, time } from "./shared";
 export const displayFolder = (folder: string) =>
   folder.startsWith("\\\\?\\") ? folder.slice(4) : folder;
 
-const prepared = new Map<string, MediaStream>();
-export function preparedStream(id: string) {
-  const stream = prepared.get(id);
-  if (!stream || !stream.active) throw Error("分享源已关闭");
-  return stream;
-}
-export async function pickScreen() {
-  if (!navigator.mediaDevices?.getDisplayMedia)
-    throw Error("当前 WebView2 不支持选择屏幕，请升级运行时");
-  return navigator.mediaDevices.getDisplayMedia({
-    video: { frameRate: 2 },
-    audio: false,
-  });
-}
-export function stopSource(id: string) {
-  const stream = prepared.get(id);
-  prepared.delete(id);
-  stream?.getTracks().forEach((track) => track.stop());
+function stopSource(id: string) {
   void call("source_stop", { id }).catch(showError).finally(refresh);
-}
-window.addEventListener("pagehide", () => {
-  for (const id of prepared.keys()) stopSource(id);
-});
-
-async function prepare(
-  slot: string,
-  device: string,
-  minutes: number,
-  screen: Record<string, string>,
-) {
-  const stream = await pickScreen();
-  const track = stream.getVideoTracks()[0];
-  try {
-    track.enabled = false;
-    const id = await call<string>("source_start", {
-      slot,
-      device,
-      minutes,
-      screen,
-    });
-    prepared.set(id, stream);
-    const timer = window.setInterval(() => {
-      if (!prepared.has(id)) return clearInterval(timer);
-      void call("source_live", { id }).catch(() => stopSource(id));
-    }, 2000);
-    track.onended = () => stopSource(id);
-    if (!stream.active) stopSource(id);
-    refresh();
-  } catch (e) {
-    stream.getTracks().forEach((t) => t.stop());
-    throw e;
-  }
 }
 export function AutoBanners({ s }: { s: Snapshot }) {
   return (
@@ -77,7 +27,7 @@ export function AutoBanners({ s }: { s: Snapshot }) {
                   : "画面自动放行待命"}
               </strong>
               <small>
-                {prepared.get(g.id)?.getVideoTracks()[0]?.label || "所选画面"} ·
+                全部显示器 ·{" "}
                 {g.expires === null
                   ? "放行时长无限制"
                   : "至 " + time(g.expires)}
@@ -140,7 +90,7 @@ export function AccessPanel({
       await fn();
       refresh();
     } catch (e) {
-      if ((e as Error)?.name !== "NotAllowedError") showError(e);
+      showError(e);
     } finally {
       wait(false);
     }
@@ -233,16 +183,15 @@ export function AccessPanel({
               {source.expires === null
                 ? "放行时长无限制"
                 : "自动放行至 " + time(source.expires)}
-              ，可在主界面顶部随时结束。
+              ，可观看全部显示器。可在主界面顶部随时结束。
             </small>
           ) : (
             <>
               <small>
-                先选择窗口或屏幕，期间可反复观看，每次最多 60 秒。
-                {minutes === 0
-                  ? "不限时长，仅本次分享有效。"
-                  : "未选择或到期后改为每次询问。"}
-                关闭主窗口或断线会结束放行。待命时系统可能仍显示分享提示。
+                将分享所有显示器的可见内容，包括通知和新接入的显示器。对方可保存画面，每次最多观看
+                60 秒。待命时不采集。
+                {minutes === 0 ? "本次放行不限时，" : ""}
+                关闭主窗口或断线会结束放行。
               </small>
               <div className="row wrap">
                 <select
@@ -260,10 +209,17 @@ export function AccessPanel({
                   className="primary"
                   disabled={busy || (!local && !online(peer))}
                   onClick={() =>
-                    run(() => prepare(slot, device, minutes, rules.screen))
+                    run(() =>
+                      call("source_start", {
+                        slot,
+                        device,
+                        minutes,
+                        screen: rules.screen,
+                      }),
+                    )
                   }
                 >
-                  选择自动分享内容
+                  开启全屏放行
                 </button>
               </div>
             </>
