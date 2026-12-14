@@ -597,7 +597,7 @@ impl Store {
         let prefs: Value =
             serde_json::from_str(&self.get("prefs")?.unwrap_or_else(|| "{}".into()))?;
         Ok(
-            json!({"peers":self.peers()?,"reports":self.reports()?,"tracking":self.tracking()?,"screen":crate::space::screen_status(self)?,"profiles":self.client_profiles()?,"codex":self.codex_bindings()?,"agents":self.directory()?,"name":self.name(),"device":self.device()?,"prefs":prefs,
+            json!({"access":crate::access::snapshot(self)?,"peers":self.peers()?,"reports":self.reports()?,"tracking":self.tracking()?,"screen":crate::space::screen_status(self)?,"profiles":self.client_profiles()?,"codex":self.codex_bindings()?,"agents":self.directory()?,"name":self.name(),"device":self.device()?,"prefs":prefs,
    "messages":self.query("ORDER BY rowid DESC LIMIT 150",[])?,
    "inbox":self.inbox("user",None,false,30)?,
    "peer":self.get("peer_name")?,"peer_id":self.get("peer_id")?,"last":self.get("peer_last")?.and_then(|s|s.parse::<i64>().ok()),

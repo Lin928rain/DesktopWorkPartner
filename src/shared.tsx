@@ -49,7 +49,15 @@ export interface Peer {
 }
 export interface Snapshot {
   peers: Peer[];
+  access: {
+    rules: Record<
+      string,
+      { screen: Record<string, string>; files: Record<string, string> }
+    >;
+    sources: { slot: string; device: string; id: string; expires: number }[];
+  };
   screen: {
+    source: string | null;
     id: string;
     actor: string;
     active: boolean;

@@ -1,6 +1,9 @@
 //! Optional per-peer resources. Only the local desktop can select a directory or
 //! start a capture. Remote requests cannot supply a host path or run a command.
-use crate::store::*;
+use crate::{
+    access::{self, device as device_key, Files, Rules, Screen},
+    store::*,
+};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use rusqlite::{params, OptionalExtension};
@@ -22,13 +25,8 @@ pub struct Request {
     id: String,
     actor: String,
     body: Value,
-}
-fn device_key(s: &Store, slot: &str) -> Result<String> {
-    if slot == "local" {
-        s.device()
-    } else {
-        s.peer(slot, "id")?.context("设备未配对")
-    }
+    #[serde(default)]
+    desktop: bool,
 }
 pub fn take(s: &Store, slot: &str) -> Result<Option<Request>> {
     let row:Option<String>=s.db.query_row("SELECT body FROM requests WHERE slot=? AND device=? AND expires>? AND answer IS NULL AND body IS NOT NULL ORDER BY rowid LIMIT 1",params![slot,device_key(s,slot)?,now()],|r|r.get(0)).optional()?;
@@ -53,6 +51,12 @@ pub fn finish(s: &Store, slot: &str, req: &Request, res: &Value) -> Result<()> {
     Ok(())
 }
 pub fn request(s: &Store, slot: &str, actor: &str, body: Value) -> Result<Value> {
+    submit(s, slot, actor, body, false)
+}
+pub fn desktop_request(s: &Store, slot: &str, body: Value) -> Result<Value> {
+    submit(s, slot, "user", body, true)
+}
+fn submit(s: &Store, slot: &str, actor: &str, body: Value, desktop: bool) -> Result<Value> {
     ensure!(s.known(actor)?, "未注册的成员");
     if slot == "local" {
         ensure!(
@@ -69,6 +73,7 @@ pub fn request(s: &Store, slot: &str, actor: &str, body: Value) -> Result<Value>
     let req = Request {
         id: uuid::Uuid::new_v4().simple().to_string(),
         actor: actor.into(),
+        desktop,
         body,
     };
     let encoded = serde_json::to_string(&req)?;
@@ -97,7 +102,7 @@ pub fn request(s: &Store, slot: &str, actor: &str, body: Value) -> Result<Value>
     bail!("等待超时，操作结果未知，请重新读取后核对")
 }
 pub fn answer(s: &Store, slot: &str, r: &Request) -> Value {
-    match serve(s, slot, &r.actor, &r.body) {
+    match process(s, slot, &r.actor, &r.body, r.desktop) {
         Ok(data) => json!({"data":data}),
         Err(e) => json!({"error":e.to_string()}),
     }
@@ -149,10 +154,20 @@ fn safe(root: &Path, path: &str) -> Result<PathBuf> {
     }
     Ok(out)
 }
-pub fn share(s: &Store, slot: &str, device: &str, root: Option<&Path>, write: bool) -> Result<()> {
+pub fn share(
+    s: &Store,
+    slot: &str,
+    device: &str,
+    root: Option<(&Path, &str)>,
+    write: bool,
+) -> Result<()> {
     let tx = s.write_tx()?;
-    ensure!(device_key(s, slot)? == device, "设备已变更");
-    if let Some(path) = root {
+    ensure!(
+        slot != "local" && device_key(s, slot)? == device,
+        "设备已变更"
+    );
+    access::reset_files(s, slot, root.map(|(_, actor)| actor), write)?;
+    if let Some((path, _)) = root {
         let p = path.canonicalize()?;
         ensure!(
             p.is_dir()
@@ -188,14 +203,33 @@ fn read(path: &Path) -> Result<Vec<u8>> {
     Ok(data)
 }
 static FS_LOCK: Mutex<()> = Mutex::new(());
-pub fn serve(s: &Store, slot: &str, actor: &str, body: &Value) -> Result<Value> {
+#[cfg(test)]
+fn serve(s: &Store, slot: &str, actor: &str, body: &Value) -> Result<Value> {
+    process(s, slot, actor, body, true)
+}
+fn process(s: &Store, slot: &str, actor: &str, body: &Value, desktop: bool) -> Result<Value> {
+    ensure!(access::member(s, slot, actor)?, "未识别的访问者");
     let op = body["op"].as_str().context("缺少操作")?;
     if matches!(op, "watch" | "frame" | "stop") {
-        return watch(s, slot, actor, body);
+        return watch(s, slot, actor, body, desktop);
     }
     let _guard = FS_LOCK.lock().map_err(|_| anyhow::anyhow!("文件忙"))?;
+    // Read the folder, its write ceiling and the actor rule from one snapshot.
+    // For mutations, serialize this check and the file operation against revocation.
+    let tx = if matches!(op, "mkdir" | "write") {
+        s.write_tx()?
+    } else {
+        s.db.unchecked_transaction()?
+    };
     let root = PathBuf::from(s.peer(slot, "share")?.context("对端没有向本机共享目录")?);
-    let writable = s.peer(slot, "write")?.as_deref() == Some("1");
+    let rules = Rules::load(s, slot)?;
+    ensure!(
+        actor != "user" || desktop || !rules.files_scoped(),
+        "请使用新版桌面端或指定已授权的 Agent 身份"
+    );
+    let level = rules.files(actor, s.peer(slot, "write")?.as_deref() == Some("1"));
+    ensure!(level != Files::Deny, "分享方已禁止此身份访问目录");
+    let writable = level == Files::Write;
     let relative = body["path"].as_str().unwrap_or("");
     let path = safe(&root, relative)?;
     match op {
@@ -228,6 +262,7 @@ pub fn serve(s: &Store, slot: &str, actor: &str, body: &Value) -> Result<Value> 
             ensure!(!relative.is_empty(), "请选择子路径");
             if op == "mkdir" {
                 fs::create_dir(path)?;
+                tx.commit()?;
                 return Ok(json!({"created":true}));
             }
             let data = BASE64.decode(body["data"].as_str().context("缺少文件内容")?)?;
@@ -251,6 +286,7 @@ pub fn serve(s: &Store, slot: &str, actor: &str, body: &Value) -> Result<Value> 
                 temp.persist_noclobber(path)
                     .context("无法创建，可能已存在同名文件")?;
             }
+            tx.commit()?;
             Ok(json!({"hash":digest(&data),"bytes":data.len()}))
         }
         _ => bail!("不支持该操作"),
@@ -266,25 +302,29 @@ struct Watch {
     id: String,
     expires: i64,
     active: bool,
+    source: Option<String>,
     indicated: i64,
     frame: Option<String>,
     last: i64,
 }
 static LIVE: Mutex<Option<Watch>> = Mutex::new(None);
-fn allowed(s: &Store, actor: &str) -> Result<bool> {
-    if actor.ends_with("/user") {
-        return Ok(true);
-    }
-    let prefs: Value = serde_json::from_str(&s.get("prefs")?.unwrap_or_else(|| "{}".into()))?;
-    Ok(prefs[format!("features-{}", actor)][5] == true)
-}
 fn stale(s: &Store, w: &Watch) -> bool {
     w.expires <= now()
         || (w.slot != "local" && !s.online(&w.slot))
-        || !allowed(s, &w.actor).unwrap_or(false)
+        || {
+            let actor = w.actor.rsplit('/').next().unwrap_or_default();
+            let policy = Rules::load(s, &w.slot)
+                .map(|r| r.screen(actor))
+                .unwrap_or(Screen::Deny);
+            policy == Screen::Deny
+                || !access::member(s, &w.slot, actor).unwrap_or(false)
+                || (w.source.is_some()
+                    && (policy != Screen::Auto || access::source(s, &w.slot) != w.source))
+        }
         || (w.active && now() - w.last > 6500)
 }
 pub fn revoke(slot: &str) {
+    access::revoke(slot);
     if let Ok(mut live) = LIVE.lock() {
         if live
             .as_ref()
@@ -298,25 +338,25 @@ pub fn screen_status(s: &Store) -> Result<Value> {
     let mut live = LIVE.lock().unwrap();
     if let Some(w) = live.as_ref().filter(|w| w.root == s.root) {
         if !stale(s, w) {
-            return Ok(json!({"id":w.id,"actor":w.actor,"expires":w.expires,"active":w.active}));
+            return Ok(
+                json!({"id":w.id,"actor":w.actor,"expires":w.expires,"active":w.active,"source":w.source}),
+            );
         }
         *live = None;
     }
     Ok(Value::Null)
 }
-fn watch(s: &Store, slot: &str, actor: &str, b: &Value) -> Result<Value> {
+fn watch(s: &Store, slot: &str, actor: &str, b: &Value, desktop: bool) -> Result<Value> {
     let local = slot == "local";
     let full = if local {
         actor.to_owned()
     } else {
         format!("{slot}/{actor}")
     };
+    let policy = Rules::load(s, slot)?.screen(actor);
     ensure!(
-        valid(actor)
-            && (local || s.online(slot))
-            && (actor == "user" || s.directory()?.iter().any(|a| a.id == full))
-            && allowed(s, &full)?,
-        "对端未允许此成员申请观看"
+        (local || s.online(slot)) && policy != Screen::Deny,
+        "分享方已禁止此身份观看"
     );
     let mut live = LIVE.lock().unwrap();
     if live.as_ref().is_some_and(|w| stale(s, w)) {
@@ -325,16 +365,23 @@ fn watch(s: &Store, slot: &str, actor: &str, b: &Value) -> Result<Value> {
     if b["op"] == "watch" {
         ensure!(live.is_none(), "对端正在处理观看请求");
         let id = uuid::Uuid::new_v4().simple().to_string();
+        let source = if policy == Screen::Auto && (actor != "user" || desktop) {
+            access::source(s, slot)
+        } else {
+            None
+        };
+        let auto = source.is_some();
         *live = Some(Watch {
             root: s.root.clone(),
             slot: slot.into(),
             actor: full,
             id: id.clone(),
-            expires: now() + 45000,
-            active: false,
+            expires: now() + if auto { 60000 } else { 45000 },
+            active: auto,
+            source,
             indicated: 0,
             frame: None,
-            last: 0,
+            last: now(),
         });
         return Ok(json!({"id":id}));
     }
@@ -355,6 +402,9 @@ pub fn publish(s: &Store, id: &str, op: &str, image: Option<&str>) -> Result<()>
         .filter(|w| w.root == s.root && w.id == id)
         .context("请求已结束")?;
     if op == "stop" {
+        if let Some(source) = &w.source {
+            access::stop(s, source);
+        }
         *live = None;
         return Ok(());
     }
@@ -390,11 +440,11 @@ mod tests {
         let s = Store::open(tmp.path())?;
         let shared = tempfile::tempdir()?;
         s.put("peer_id", "a")?;
-        share(&s, "peer", "a", Some(shared.path()), false)?;
+        share(&s, "peer", "a", Some((shared.path(), "user")), false)?;
         let run = |b: Value| serve(&s, "peer", "user", &b);
         let write = json!({"op":"write","path":"a.txt","data":"YQ=="});
         assert!(run(write.clone()).is_err());
-        share(&s, "peer", "a", Some(shared.path()), true)?;
+        share(&s, "peer", "a", Some((shared.path(), "user")), true)?;
         let rev = run(write.clone())?;
         assert!(run(write).is_err());
         for path in ["../a", "a/../x", "a:b", "a.", "/root", "NUL.txt", "ab\\cd"] {
@@ -405,6 +455,18 @@ mod tests {
         assert!(run(update).is_err());
         assert_eq!(run(json!({"op":"read","path":"a.txt"}))?["data"], "Yg==");
         assert!(serve(&s, "peer2", "user", &json!({"op":"list"})).is_err());
+        s.put("peer_mode", "host")?;
+        s.put(
+            "peer_agents",
+            r#"[{"id":"art","name":"A","role":"","task":"","updated":0}]"#,
+        )?;
+        share(&s, "peer", "a", Some((shared.path(), "art")), false)?;
+        assert!(run(json!({"op":"list"})).is_err());
+        assert_eq!(
+            serve(&s, "peer", "art", &json!({"op":"list"}))?["write"],
+            false
+        );
+        assert!(serve(&s, "peer", "art", &json!({"op":"mkdir","path":"x"})).is_err());
         share(&s, "peer", "a", None, false)?;
         assert!(run(json!({"op":"list"})).is_err());
         s.put("peer_last", &now().to_string())?;
@@ -421,6 +483,33 @@ mod tests {
         assert!(run(frame.clone())?["image"].is_string());
         publish(&s, id, "stop", None)?;
         assert!(run(frame).is_err());
+        let set = |level: &str| {
+            access::change(
+                &s,
+                serde_json::from_value(
+                    json!({"slot":"peer","device":"a","actor":"user","resource":"screen","level":level}),
+                )?,
+            )
+        };
+        set("auto")?;
+        let request = json!({"op":"watch"});
+        run(request.clone())?;
+        assert_eq!(screen_status(&s)?["active"], false);
+        revoke("peer");
+        let source = access::prepare(&s, "peer", "a", 15, &json!({"user":"auto"}))?;
+        process(&s, "peer", "user", &request, false)?;
+        assert_eq!(screen_status(&s)?["active"], false);
+        let manual = screen_status(&s)?;
+        publish(&s, manual["id"].as_str().unwrap(), "stop", None)?;
+        let req = run(request.clone())?;
+        assert_eq!(screen_status(&s)?["source"], source);
+        assert_eq!(screen_status(&s)?["active"], true);
+        let frame = json!({"op":"frame","id":req["id"]});
+        assert!(run(frame.clone())?["image"].is_null());
+        set("deny")?;
+        assert!(access::source(&s, "peer").is_none());
+        assert!(run(frame).is_err());
+        assert!(run(request).is_err());
         Ok(())
     }
 }

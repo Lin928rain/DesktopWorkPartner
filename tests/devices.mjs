@@ -180,7 +180,9 @@ try {
   console.log("WebView2 getDisplayMedia", native);
   // No real desktop capture. Exercise the UI and relay with a synthetic canvas.
   await c.main.evaluate(() => {
+    window.pickCount = 0;
     navigator.mediaDevices.getDisplayMedia = async () => {
+      window.pickCount++;
       const canvas = document.createElement("canvas");
       canvas.width = 360;
       canvas.height = 200;
@@ -189,7 +191,7 @@ try {
         ctx.fillStyle = "#33cc99";
         ctx.fillRect(0, 0, 360, 200);
       }, 100);
-      return canvas.captureStream(2);
+      return (window.lastStream = canvas.captureStream(2));
     };
   });
   await card.getByText("申请观看").click();
@@ -233,6 +235,102 @@ try {
       "agent request denied by default, explicit approval and one-frame stop passed",
     );
   }
+  await c.main.locator("aside button").filter({ hasText: "设备连接" }).click();
+  const host = c.main.locator(".paired");
+  await host.getByText("访问权限").click();
+  const select = host.getByLabel("访问对象");
+  const screen = host.getByRole("group", { name: "观看屏幕" });
+  const files = host.getByRole("group", { name: "共享目录" });
+  async function choose(group, text) {
+    const btn = group.getByText(text, { exact: true });
+    await btn.click();
+    await until(
+      async () => (await btn.getAttribute("aria-pressed")) === "true",
+    );
+  }
+  await select.selectOption("*");
+  await choose(files, "禁止");
+  assert.throws(() => request("list"));
+  await select.selectOption("art");
+  await choose(files, "只读");
+  assert.equal(request("read", "资料/demo.txt").text, "from UI");
+  assert.throws(() => request("mkdir", "unauthorized"));
+  assert.throws(() => a.cli("remote", "peer2", "list"));
+  await card.getByText("对端文件").click();
+  await card.getByText("新建文本").waitFor();
+  await choose(screen, "禁止");
+  await select.selectOption("user");
+  await choose(screen, "自动放行");
+  await host.getByLabel("放行时长").selectOption("15");
+  await c.main.screenshot({ path: resolve(".build/access.png") });
+  await host.getByText("选择自动分享内容").click();
+  await c.main.getByText("结束自动放行").waitFor();
+  const pickCount = await c.main.evaluate(() => window.pickCount);
+  const capture = join(base, "automatic.jpg");
+  assert.throws(() => request("watch", "--file", capture));
+  for (let i = 0; i < 2; i++) {
+    await card.getByText("申请观看").click();
+    await ui.locator(".viewer img").waitFor();
+    await c.dock
+      .locator(".notch .sign .iris-pair")
+      .first()
+      .waitFor({ state: "attached", timeout: 6000 });
+    const active = await c.api("snapshot");
+    assert.equal(active.screen.source, active.access.sources[0].id);
+    if (!i) await card.getByText("结束观看").click();
+    else await c.main.getByText("结束自动放行").click();
+    await until(async () => !(await c.api("snapshot")).screen);
+    await ui.locator(".viewer").waitFor({ state: "detached" });
+  }
+  assert.equal(await c.main.evaluate(() => window.pickCount), pickCount);
+  assert.equal(await c.main.evaluate(() => window.lastStream.active), false);
+  assert.equal((await c.api("snapshot")).access.sources.length, 0);
+  console.log(
+    "file ACL, desktop auto grant reuse, agent isolation and source revocation passed",
+  );
+  await card.getByText("申请观看").click();
+  await c.main.getByText("拒绝", { exact: true }).click();
+  await ui.locator(".viewer").waitFor({ state: "detached" });
+  await select.selectOption("art");
+  await choose(screen, "自动放行");
+  await host.getByText("选择自动分享内容").click();
+  await c.main.getByText("结束自动放行").waitFor();
+  request("watch", "--file", capture);
+  assert.equal(readFileSync(capture)[0], 255);
+  await until(async () => !(await c.api("snapshot")).screen);
+  assert.equal((await c.api("snapshot")).access.sources.length, 1);
+  await choose(screen, "每次询问");
+  await until(
+    async () => !(await c.main.evaluate(() => window.lastStream.active)),
+  );
+  assert.equal((await c.api("snapshot")).access.sources.length, 0);
+  console.log(
+    "fallback prompt, automatic agent frame and revocation on policy change passed",
+  );
+  await host.getByText("管理本机共享").click();
+  await host.getByText("停止共享").click();
+  await host.getByLabel("首次开放给").selectOption("art");
+  assert.throws(() => request("list"));
+  await c.main
+    .locator("aside button")
+    .filter({ hasText: "成员与互动" })
+    .click();
+  await c.main
+    .locator(".profiles button.member")
+    .filter({ hasText: "art · 本机" })
+    .click();
+  const personal = c.main.locator(".profiles .access-panel");
+  await choose(personal.getByRole("group", { name: "观看屏幕" }), "自动放行");
+  await personal.getByText("选择自动分享内容").click();
+  await c.main.getByText("结束自动放行").waitFor();
+  const local = join(base, "local-auto.jpg");
+  c.cli("--as", "art", "remote", "local", "watch", "--file", local);
+  assert.equal(readFileSync(local)[0], 255);
+  await c.main.getByText("结束自动放行").click();
+  await until(async () => !(await c.api("snapshot")).access.sources.length);
+  console.log(
+    "unshare, initial audience selector and local agent preauthorization passed",
+  );
   await a.api("link", { mode: "off", value: "peer2" });
   assert.equal(a.cli("devices").length, 1);
   assert.equal(a.cli("find", "peer/art").length, 1);

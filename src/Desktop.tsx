@@ -58,6 +58,7 @@ import {
   features,
   glyphNames,
 } from "./shared";
+import { AccessPanel } from "./Access";
 import { LinkPanel, ShareBanner, Delegate, Report } from "./Devices";
 import { Eyes, useLook } from "./Eyes";
 import { Notch } from "./Notch";
@@ -579,14 +580,6 @@ function AgentForm({
       showError(e);
     }
   }
-  const toggles: boolean[] = s.prefs["features-" + key] || [
-    true,
-    true,
-    true,
-    true,
-    false,
-    false,
-  ];
   return (
     <div className="sheet pad">
       <form onSubmit={submit}>
@@ -662,23 +655,12 @@ function AgentForm({
       )}
       {a && (
         <>
-          <h3>屏幕分享</h3>
-          <div className="switches">
-            <button
-              role="switch"
-              aria-checked={toggles[5]}
-              onClick={() =>
-                setPref(
-                  "features-" + key,
-                  toggles.map((v, i) => (i === 5 ? !v : v)),
-                )
-              }
-            >
-              允许申请观看屏幕
-              <i />
-            </button>
-          </div>
-          <small>每次需要你选择窗口或屏幕，最多分享 60 秒。</small>
+          <h3>访问权限</h3>
+          <AccessPanel
+            s={s}
+            slot={far ? key.split("/")[0] : "local"}
+            fixed={key.split("/").pop()!}
+          />
           <h3>眼睛样式</h3>
           <MemberEyes s={s} id={key} />
         </>

@@ -14,6 +14,7 @@ import {
   Save,
   Upload,
   X,
+  ShieldCheck,
   Share2,
   Send,
 } from "lucide-react";
@@ -30,6 +31,13 @@ import {
   Msg,
 } from "./shared";
 import "./devices.css";
+import {
+  displayFolder,
+  AccessPanel,
+  AutoBanners,
+  pickScreen,
+  preparedStream,
+} from "./Access";
 
 const reports: Record<string, string> = {
   read: "已读",
@@ -102,18 +110,27 @@ export function Delegate({ s }: { s: Snapshot }) {
 
 type Screen = NonNullable<Snapshot["screen"]>;
 export function ShareBanner({ s }: { s: Snapshot }) {
-  return s.screen ? (
-    <Sharing key={s.screen.id} s={s} screen={s.screen} />
-  ) : null;
+  return (
+    <>
+      <AutoBanners s={s} />
+      {s.screen ? <Sharing key={s.screen.id} s={s} screen={s.screen} /> : null}
+    </>
+  );
 }
 function Sharing({ screen, s }: { screen: Screen; s: Snapshot }) {
   const [busy, wait] = useState(false),
     stream = useRef<MediaStream | null>(null),
+    player = useRef<HTMLVideoElement | null>(null),
     timer = useRef(0),
     alive = useRef(true);
   function close() {
     clearInterval(timer.current);
+    if (player.current) player.current.srcObject = null;
     stream.current?.getTracks().forEach((t) => {
+      if (screen.source) {
+        t.enabled = false;
+        return;
+      }
       t.onended = null;
       t.stop();
     });
@@ -126,33 +143,34 @@ function Sharing({ screen, s }: { screen: Screen; s: Snapshot }) {
       .catch(() => {})
       .finally(refresh);
   }
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    alive.current = true;
+    if (screen.source) void start();
+    return () => {
       alive.current = false;
       close();
-    },
-    [],
-  );
+    };
+  }, []);
   async function start() {
     wait(true);
     try {
-      if (!navigator.mediaDevices?.getDisplayMedia)
-        throw Error("当前 WebView2 不支持选择屏幕，请升级运行时");
-      const src = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: 2 },
-        audio: false,
-      });
+      const src = screen.source
+        ? preparedStream(screen.source)
+        : await pickScreen();
       stream.current = src;
       if (!alive.current) {
         close();
         return;
       }
-      src.getVideoTracks()[0].onended = stop;
+      if (screen.source) src.getVideoTracks()[0].enabled = true;
+      else src.getVideoTracks()[0].onended = stop;
       const video = document.createElement("video");
+      player.current = video;
       video.muted = true;
       video.srcObject = src;
       await video.play();
-      await call("screen", { id: screen.id, op: "start" });
+      if (!alive.current) return;
+      if (!screen.source) await call("screen", { id: screen.id, op: "start" });
       refresh();
       const canvas = document.createElement("canvas");
       const draw = () => {
@@ -171,18 +189,21 @@ function Sharing({ screen, s }: { screen: Screen; s: Snapshot }) {
           id: screen.id,
           op: "frame",
           image: canvas.toDataURL("image/jpeg", 0.8),
-        }).catch(stop);
+        }).catch(() => {
+          if (alive.current) stop();
+        });
       };
       if (alive.current) {
         draw();
         timer.current = window.setInterval(draw, 1200);
       }
     } catch (e) {
+      if (!alive.current) return;
       stop();
       if ((e as Error).name !== "NotAllowedError") showError(e);
     }
   }
-  return (
+  return screen.source ? null : (
     <div className="sheet share-banner row wrap">
       <Monitor />
       <div className="grow">
@@ -248,7 +269,7 @@ function Viewer({ slot, exit }: { slot: string; exit: () => void }) {
       {image ? (
         <img alt="对端选择的分享画面" src={image} />
       ) : (
-        <p>等待对方选择分享内容…</p>
+        <p>正在请求画面，等待对端放行…</p>
       )}
       <button className="soft" onClick={exit}>
         结束观看
@@ -513,14 +534,21 @@ function Files({ slot }: { slot: string }) {
     </section>
   );
 }
-function DeviceCard({ p }: { p: Peer }) {
+function DeviceCard({ p, s }: { p: Peer; s: Snapshot }) {
   const [code, set] = useState(""),
     [confirm, ask] = useState(false),
     [view, change] = useState(""),
+    [initial, setInitial] = useState("user"),
     [write, allow] = useState(false);
   const ready = p.id && online(p) && p.version === "2",
     slot = p.slot;
-  const switchView = (v: string) => change(v === view ? "" : v);
+  const switchView = (v: string) => {
+    if (v === "share") {
+      setInitial("user");
+      allow(false);
+    }
+    change(v === view ? "" : v);
+  };
   return (
     <div className="sheet pad paired">
       <div className="row wrap">
@@ -593,17 +621,25 @@ function DeviceCard({ p }: { p: Peer }) {
               <Share2 />
               {p.share ? "管理本机共享" : "共享本机目录"}
             </button>
+            <button
+              className={view === "access" ? "active" : ""}
+              onClick={() => switchView("access")}
+            >
+              <ShieldCheck />
+              访问权限
+            </button>
             {p.share && <small>{p.write ? "可读写" : "只读"}共享中</small>}
           </div>
           {p.version !== "2" && (
             <small>双方都升级至 0.5 后可使用目录与画面分享。</small>
           )}
+          {view === "access" && <AccessPanel s={s} slot={slot} />}
           {view === "share" && (
             <div className="sharing">
               {p.share ? (
                 <>
                   <p>
-                    {p.share} · {p.write ? "可读写" : "只读"}
+                    {displayFolder(p.share)} · {p.write ? "可读写" : "只读"}
                   </p>
                   <button
                     className="warn"
@@ -619,8 +655,33 @@ function DeviceCard({ p }: { p: Peer }) {
               ) : (
                 <>
                   <p>
-                    对端用户和成员都能访问所选文件夹及子目录。请选择专用目录，避开密钥和隐私文件。
+                    只向所选对象开放目录及子目录。可在「访问权限」中放行其他对象。请选择专用目录，避开密钥和隐私文件。
                   </p>
+                  <div className="row wrap">
+                    <strong>首次开放给</strong>
+                    <select
+                      aria-label="首次开放给"
+                      value={initial}
+                      onChange={(e) => setInitial(e.target.value)}
+                    >
+                      {initial !== "user" &&
+                        !s.agents.some(
+                          (a) => a.id === slot + "/" + initial,
+                        ) && (
+                          <option value={initial} disabled>
+                            成员已离开，请重新选择
+                          </option>
+                        )}
+                      <option value="user">对端桌面用户</option>
+                      {s.agents
+                        .filter((a) => a.id.startsWith(slot + "/"))
+                        .map((a) => (
+                          <option key={a.id} value={a.id.split("/")[1]}>
+                            {a.name} · {a.id.split("/")[1]}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
                   <div className="row wrap">
                     <button
                       role="switch"
@@ -632,7 +693,12 @@ function DeviceCard({ p }: { p: Peer }) {
                     <button
                       className="primary"
                       onClick={() =>
-                        invoke("share_folder", { slot, device: p.id, write })
+                        invoke("share_folder", {
+                          slot,
+                          device: p.id,
+                          write,
+                          actor: initial,
+                        })
                           .then(refresh)
                           .catch(showError)
                       }
@@ -659,7 +725,7 @@ export function LinkPanel({ s }: { s: Snapshot }) {
   return (
     <section className="links">
       {s.peers.map((p) => (
-        <DeviceCard key={p.slot} p={p} />
+        <DeviceCard key={p.slot + ":" + p.id} p={p} s={s} />
       ))}
       <div className="sheet pad">
         <div className="row wrap">

@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod bridge;
 mod codex;
-use desktop_work_partner::{clients, flow, space};
+use desktop_work_partner::{access, clients, flow, space};
 mod update;
 use anyhow::{bail, ensure, Context, Result};
 use desktop_work_partner::{link, shortcut, store::*};
@@ -77,12 +77,13 @@ fn install_for(
             "当前 Skill 已是最新版本"
         );
         ensure!(
-            [&legacy, &long, &usage]
-                .iter()
-                .any(|hint| [SKILL, include_str!("skill-v04.md")]
-                    .iter()
-                    .any(|template| normalize(&original)
-                        == normalize(&render_template(template, hint)))),
+            [&legacy, &long, &usage].iter().any(|hint| [
+                SKILL,
+                include_str!("skill-v05.md"),
+                include_str!("skill-v04.md")
+            ]
+            .iter()
+            .any(|template| normalize(&original) == normalize(&render_template(template, hint)))),
             "已有其他内容的同名 Skill，已保留原文件"
         );
         file.persist(&path)?;
@@ -107,6 +108,18 @@ fn api(app: &AppHandle, s: &Store, action: &str, v: Value) -> Result<Value> {
     let mut data = Value::Null;
     match action {
         "snapshot" => return s.snapshot(),
+        "access" => access::change(s, serde_json::from_value(v)?)?,
+        "source_start" => {
+            data = json!(access::prepare(
+                s,
+                arg(&v, "slot")?,
+                arg(&v, "device")?,
+                v["minutes"].as_i64().context("请选择时长")?,
+                &v["screen"]
+            )?)
+        }
+        "source_live" => access::heartbeat(s, arg(&v, "id")?)?,
+        "source_stop" => access::stop(s, arg(&v, "id")?),
         "screen" => space::publish(s, arg(&v, "id")?, arg(&v, "op")?, v["image"].as_str())?,
         "track" => s.track(arg(&v, "member")?, arg(&v, "client")?, arg(&v, "thread")?)?,
         "delegate" => {
@@ -254,10 +267,20 @@ fn paste_png(request: tauri::ipc::Request<'_>) -> Result<PathBuf, String> {
 #[tauri::command]
 fn call(
     app: AppHandle,
+    window: WebviewWindow,
     node: tauri::State<Node>,
     action: String,
     data: Value,
 ) -> Result<Value, String> {
+    if (matches!(action.as_str(), "access" | "source_start" | "source_live")
+        || (action == "screen" && matches!(data["op"].as_str(), Some("start" | "frame"))))
+        && window.label() != "main"
+    {
+        return Err("请在主窗口管理分享".into());
+    }
+    if action == "screen" && data["op"] == "visible" && window.label() != "dock" {
+        return Err("缺少刘海指示".into());
+    }
     let s = node.0.lock().map_err(|_| "存储忙".to_string())?;
     api(&app, &s, &action, data).map_err(|e| format!("{e:#}"))
 }
@@ -270,12 +293,17 @@ async fn transcript(client: String, thread: String) -> Result<Value, String> {
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn share_folder(slot: String, device: String, write: bool) -> Result<(), String> {
+async fn share_folder(
+    slot: String,
+    device: String,
+    write: bool,
+    actor: String,
+) -> Result<(), String> {
     let Some(selected) = rfd::AsyncFileDialog::new().pick_folder().await else {
         return Ok(());
     };
     Store::local()
-        .and_then(|s| space::share(&s, &slot, &device, Some(selected.path()), write))
+        .and_then(|s| space::share(&s, &slot, &device, Some((selected.path(), &actor)), write))
         .map_err(|e| e.to_string())
 }
 #[tauri::command]
@@ -308,7 +336,7 @@ async fn remote_request(slot: String, mut body: Value) -> Result<Value, String> 
         .to_owned();
     let result = tauri::async_runtime::spawn_blocking(move || {
         Store::local()
-            .and_then(|s| space::request(&s, &slot, "user", body))
+            .and_then(|s| space::desktop_request(&s, &slot, body))
             .map_err(|e| e.to_string())
     })
     .await
@@ -588,7 +616,7 @@ fn isolated_install_does_not_overwrite() -> Result<()> {
         );
         ensure!(install(&root, &exe, id).is_err(), "不允许覆盖已有 Skill");
         let shell = exe.to_string_lossy().replace('\'', "''");
-        let old = SKILL.replace("下文以 codex 为例。",&format!("本机默认成员为 {id}。在 Windows PowerShell 中用 & '{shell}' 代替下文的 dwp 命令。"))
+        let old = include_str!("skill-v05.md").replace("下文以 codex 为例。",&format!("本机默认成员为 {id}。在 Windows PowerShell 中用 & '{shell}' 代替下文的 dwp 命令。"))
             .replace("--as codex",&format!("--as {id}"))
             .replace("--to claude",if id=="claude"{"--to codex"}else{"--to claude"});
         std::fs::write(&path, old)?;

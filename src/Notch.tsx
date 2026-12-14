@@ -479,6 +479,14 @@ export function Dock({ s, err }: { s: Snapshot; err: string }) {
                 {screen.active ? "停止分享屏幕" : "有观看请求，点击处理"}
               </button>
             )}
+            {!screen && s.access.sources.length > 0 && (
+              <button
+                className="surface"
+                onClick={() => call("main", { section: "link" })}
+              >
+                画面自动放行中 · 管理分享
+              </button>
+            )}
             {people.length > 0 && (
               <div className="sheet">
                 {people.slice(queued, queued + 2).map((a) => (
