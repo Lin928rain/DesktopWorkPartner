@@ -16,9 +16,9 @@ const bin = resolve(process.env.DWP_TEST_BIN || "src-tauri/target/release");
 mkdirSync(".build", { recursive: true });
 const base = mkdtempSync(resolve(".build/net-"));
 const instances = [];
-async function port() {
+async function port(address = "127.0.0.1") {
   const s = createServer();
-  await new Promise((cb) => s.listen(0, "127.0.0.1", cb));
+  await new Promise((cb) => s.listen(0, address, cb));
   const p = s.address().port;
   await new Promise((cb) => s.close(cb));
   return p;
@@ -101,9 +101,11 @@ try {
     b = await instance("B"),
     c = await instance("C");
   for (const other of [b, c]) {
+    // Only the paired transport uses the optional interface. Keep CDP on loopback.
+    const address = (other === c && process.env.DWP_TEST_IPV4) || "127.0.0.1";
     const pair = await a.api("link", {
       mode: "host",
-      value: "127.0.0.1:" + (await port()),
+      value: address + ":" + (await port(address)),
     });
     await other.api("link", { mode: "join", value: pair });
   }

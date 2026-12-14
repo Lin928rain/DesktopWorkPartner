@@ -166,12 +166,18 @@ pub fn config(s: &Store, mode: &str, input: &str) -> Result<String> {
         }
         _ => bail!("请选择创建或加入连接"),
     };
-    let endpoint: SocketAddr = addr.parse().context("请输入本机局域网 IPv4:端口")?;
+    let endpoint: SocketAddr = addr.parse().context("地址格式应为 IPv4:端口")?;
+    let SocketAddr::V4(v4) = endpoint else {
+        bail!("当前仅支持 IPv4 地址");
+    };
+    let ip = v4.ip();
+    // RFC 6598 shared space used by Tailscale is separate from RFC 1918.
+    let shared = matches!(ip.octets(), [100, 64..=127, _, _]);
     ensure!(
-        matches!(endpoint.ip(),std::net::IpAddr::V4(ip) if ip.is_private()||ip.is_loopback())
-            && endpoint.port() > 1023,
-        "仅支持局域网或本机 IPv4，端口应大于 1023"
+        ip.is_private() || ip.is_loopback() || shared,
+        "请使用私有 IPv4、虚拟局域网地址（100.64.0.0/10）或本机回环地址"
     );
+    ensure!(v4.port() > 1023, "端口范围为 1024 至 65535");
     for p in slots {
         ensure!(
             s.peer(&p, "addr")?.as_deref() != Some(addr)
@@ -417,6 +423,39 @@ pub fn worker() {
 mod tests {
     use super::*;
     use crate::tests::scratch;
+    #[test]
+    fn shared_ipv4_pairing_boundaries() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let a = Store::open(&root.path().join("host"))?;
+        let b = Store::open(&root.path().join("join"))?;
+        for addr in [
+            "100.63.255.255:45820",
+            "100.128.0.0:45820",
+            "100.78.0.10:1023",
+            "0.0.0.0:45820",
+            "8.8.8.8:45820",
+            "[::1]:45820",
+        ] {
+            assert!(config(&a, "host", addr).is_err());
+            assert!(config(&b, "join", &format!("{addr}#{}", B64.encode([1; 32]))).is_err());
+        }
+        assert!(a.slots()?.is_empty() && b.slots()?.is_empty());
+        for addr in [
+            "100.64.0.0:1024",
+            "100.78.0.10:45820",
+            "100.127.255.255:65535",
+            "10.0.0.1:45820",
+            "172.16.0.1:45820",
+            "192.168.1.2:45820",
+            "127.0.0.1:45820",
+        ] {
+            let code = config(&a, "host", addr)?;
+            assert_eq!(config(&b, "join", &code)?, code);
+        }
+        assert_eq!(a.slots()?.len(), 7);
+        assert_eq!(b.slots()?.len(), 7);
+        Ok(())
+    }
     #[test]
     fn two_devices_reconnect_and_reply() -> Result<()> {
         let (a, ra) = scratch()?;

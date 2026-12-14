@@ -679,7 +679,10 @@ export function LinkPanel({ s }: { s: Snapshot }) {
           ))}
         </div>
         <p>
-          每台设备使用独立的端口和配对码。连接后同步设备名、成员和任务状态，文件夹与画面需单独分享。
+          {join
+            ? "粘贴对方生成的完整配对码。使用 Tailscale 时，两台电脑需在虚拟网络中互通。"
+            : "填写这台电脑的局域网或 Tailscale IPv4 地址。每台设备使用独立的端口和配对码。"}
+          连接后同步设备名、成员和任务状态，文件夹与画面需单独分享。
         </p>
         <div className="row wrap">
           <input
